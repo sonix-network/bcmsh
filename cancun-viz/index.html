@@ -1,0 +1,2157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TD3 Cancun/Flex Parser Visualizer</title>
+<!--
+  Offline interactive TD3 (BCM56870) Cancun/Flex parser visualizer.
+  Runs the Rust Flex parser engine compiled to WebAssembly (wasm.js) over the
+  exported stock CIH SBUS tables (state.js) alongside the decompiled 11-stage
+  parse graph (graph.js). Works offline from file:// with zero server or
+  network requests (except optional integrity-checked Wiregasm dissection).
+-->
+<style>
+  :root {
+    --bg: #f4f6f9;
+    --panel: #ffffff;
+    --panel-alt: #f8fafc;
+    --line: #d6dde6;
+    --line-strong: #b8c4d4;
+    --text: #162230;
+    --muted: #5a6a7d;
+    --accent: #0b7285;
+    --accent-soft: #e6f4f7;
+    --accent-border: #8ec8d4;
+    --ok: #0b6e57;
+    --ok-soft: #e6f5f0;
+    --warn: #9a5b08;
+    --warn-soft: #fef6e7;
+    --warn-border: #e9c47f;
+    --err: #b42318;
+    --err-soft: #fef0ef;
+    --err-border: #f2b4ae;
+    --purple: #6741d9;
+    --purple-soft: #f1ecfd;
+    --mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    font: 13px/1.45 var(--sans);
+    color: var(--text);
+    background: var(--bg);
+  }
+  button, select, input, textarea { font: inherit; color: inherit; }
+  code, .mono { font-family: var(--mono); font-size: 12px; }
+
+  /* Top bar */
+  #topbar {
+    position: fixed; top: 0; left: 0; right: 0; min-height: 48px; z-index: 30;
+    background: var(--panel); border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 10px; padding: 6px 14px; flex-wrap: wrap;
+  }
+  #topbar h1 { font-size: 15px; margin: 0; font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; }
+  .engine-pill {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 2px 9px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
+    background: var(--ok-soft); color: var(--ok); border: 1px solid #b8dfd3;
+    white-space: nowrap;
+  }
+  .engine-pill.error { background: var(--err-soft); color: var(--err); border-color: var(--err-border); }
+  .engine-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .preset-bar { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+  .preset-btn {
+    padding: 3px 7px; border: 1px solid var(--line); border-radius: 5px;
+    background: var(--panel-alt); cursor: pointer; font-size: 11.5px; font-weight: 500;
+    transition: background .12s, border-color .12s;
+  }
+  .preset-btn:hover { background: var(--accent-soft); border-color: var(--accent-border); }
+  .preset-btn.active { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 600; }
+  .topbar-right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .ctrl-group { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+  .ctrl-group select, .ctrl-group input[type="number"] {
+    padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px;
+    background: var(--panel); color: var(--text); font-size: 12px;
+  }
+  .btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 10px; border: 1px solid var(--line-strong); border-radius: 5px;
+    background: var(--panel); cursor: pointer; font-size: 12px; font-weight: 500;
+  }
+  .btn:hover:not(:disabled) { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+  .btn:disabled { opacity: .4; cursor: default; }
+  .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .btn.primary:hover { background: #095e6e; color: #fff; }
+
+  /* Main grid */
+  #workspace {
+    position: absolute; top: var(--bar-h, 48px); left: 0; right: 0; bottom: 0;
+    display: grid; grid-template-columns: minmax(0, 1fr) 440px;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  #left-pane {
+    display: grid; grid-template-rows: minmax(250px, 1.15fr) auto minmax(210px, 0.85fr);
+    min-width: 0; min-height: 0; border-right: 1px solid var(--line);
+  }
+  #right-pane {
+    overflow-y: auto; padding: 12px 14px 28px; background: var(--bg);
+    display: flex; flex-direction: column; gap: 10px; min-height: 0;
+  }
+
+  /* Graph panel */
+  #graph-wrap {
+    position: relative; display: flex; flex-direction: column; min-height: 0;
+    background: #fbfcfe; border-bottom: 1px solid var(--line);
+  }
+  #graph-toolbar {
+    display: flex; align-items: center; gap: 8px; padding: 6px 12px;
+    background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap;
+    font-size: 12px;
+  }
+  .seg-switch { display: inline-flex; background: #eef2f6; padding: 2px; border-radius: 5px; gap: 2px; }
+  .seg-switch button {
+    border: 1px solid transparent; background: transparent; border-radius: 4px;
+    padding: 3px 8px; cursor: pointer; font-size: 11.5px; color: var(--muted); font-weight: 500;
+  }
+  .seg-switch button.active { background: var(--panel); border-color: var(--line); color: var(--accent); font-weight: 600; }
+  .legend-inline { display: flex; gap: 10px; align-items: center; font-size: 11px; color: var(--muted); flex-wrap: wrap; }
+  .legend-item { display: inline-flex; align-items: center; gap: 4px; }
+  .swatch { width: 10px; height: 10px; border-radius: 3px; border: 1.5px solid transparent; display: inline-block; }
+  #graph-viewport { flex: 1; position: relative; overflow: hidden; min-height: 0; }
+  svg#graph-svg { width: 100%; height: 100%; display: block; cursor: grab; user-select: none; }
+  svg#graph-svg.dragging { cursor: grabbing; }
+  .stage-col-bg { fill: #f4f7fb; stroke: #e1e7ef; stroke-width: 1; }
+  .stage-col-bg.active-stage { fill: #edf7f9; stroke: #9bd0dc; }
+  .stage-col-title { font-size: 12px; font-weight: 700; fill: var(--text); }
+  .stage-col-sub { font-size: 10px; fill: var(--muted); font-family: var(--mono); }
+  .g-edge { fill: none; stroke: #cbd5e1; stroke-width: 1; opacity: 0.45; }
+  .g-edge.visited { stroke: var(--accent); stroke-width: 2.6; opacity: 1; }
+  .g-edge.active-edge { stroke: #075969; stroke-width: 3.4; opacity: 1; }
+  .g-node { cursor: pointer; }
+  .g-node rect { fill: #ffffff; stroke: #c5d0de; stroke-width: 1.2; rx: 6; ry: 6; }
+  .g-node.wildcard rect { stroke-dasharray: 4 2; fill: #fafafa; }
+  .g-node.visited rect { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.8; }
+  .g-node.current rect { fill: #d6eff5; stroke: #075969; stroke-width: 2.8; }
+  .g-node.ambiguous rect { fill: var(--warn-soft); stroke: var(--warn); stroke-width: 2.2; }
+  .g-node.undecidable rect { fill: var(--err-soft); stroke: var(--err); stroke-width: 2.4; }
+  .g-node.dim { opacity: 0.32; }
+  .g-node text.n-title { font-family: var(--mono); font-size: 11px; font-weight: 700; fill: var(--text); }
+  .g-node text.n-key { font-family: var(--mono); font-size: 9.5px; fill: var(--muted); }
+  .g-node text.n-meta { font-family: var(--mono); font-size: 9px; fill: var(--accent); font-weight: 600; }
+  .g-node:hover rect { stroke-width: 2.4; }
+
+  /* Stepper + timeline bar */
+  #stepper-bar {
+    background: var(--panel); border-bottom: 1px solid var(--line);
+    padding: 8px 12px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .stepper-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  #step-slider { flex: 1; min-width: 140px; accent-color: var(--accent); cursor: pointer; }
+  #step-label { font-weight: 700; font-family: var(--mono); font-size: 12px; min-width: 84px; text-align: center; }
+  .timeline-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .step-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 8px; border-radius: 5px; border: 1px solid var(--line);
+    background: var(--panel-alt); cursor: pointer; font-family: var(--mono); font-size: 11.5px;
+  }
+  .step-chip:hover { border-color: var(--accent); background: var(--accent-soft); }
+  .step-chip.active { background: var(--accent); color: #fff; border-color: var(--accent); font-weight: 700; }
+  .step-chip.warn { border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn); }
+  .step-chip.warn.active { background: var(--warn); color: #fff; border-color: var(--warn); }
+  .step-chip.err { border-color: var(--err-border); background: var(--err-soft); color: var(--err); }
+  .step-chip.err.active { background: var(--err); color: #fff; border-color: var(--err); }
+  .chip-arrow { color: var(--muted); font-size: 12px; user-select: none; }
+
+  /* Undecidable banner */
+  #undecidable-banner {
+    display: none; padding: 7px 11px; border-radius: 6px;
+    border: 1px solid var(--err-border); background: var(--err-soft); color: var(--err);
+    font-size: 12px; line-height: 1.4;
+  }
+  #undecidable-banner.visible { display: flex; align-items: flex-start; gap: 8px; }
+  #undecidable-banner.warn { border-color: var(--warn-border); background: var(--warn-soft); color: var(--warn); }
+  #undecidable-banner strong { font-family: var(--mono); }
+
+  /* Packet window & hex input pane */
+  #packet-pane {
+    display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(240px, 0.85fr);
+    min-height: 0; background: var(--panel);
+  }
+  #hex-grid-wrap {
+    padding: 8px 12px; overflow: auto; border-right: 1px solid var(--line); min-height: 0;
+  }
+  .pane-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-bottom: 6px; flex-wrap: wrap;
+  }
+  .pane-head h2 { margin: 0; font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .hex-table { font-family: var(--mono); font-size: 11.5px; border-collapse: collapse; width: 100%; }
+  .hex-table td { padding: 1px 2px; vertical-align: middle; }
+  .hex-off { color: var(--muted); padding-right: 8px !important; user-select: none; width: 42px; }
+  .hex-ascii { color: var(--muted); padding-left: 10px !important; white-space: pre; border-left: 1px solid #eceff4; }
+  .hb {
+    display: inline-block; width: 22px; text-align: center; border-radius: 3px;
+    padding: 1px 0; cursor: default; position: relative;
+  }
+  .hb.past { color: #9aa7b8; }
+  .hb.window { background: var(--accent-soft); color: #094f5d; font-weight: 600; }
+  .hb.cursor {
+    background: var(--accent); color: #fff; font-weight: 700;
+    box-shadow: 0 0 0 1.5px #075969;
+  }
+  .hb.nho { outline: 2px solid var(--purple); outline-offset: -1px; background: var(--purple-soft); color: var(--purple); font-weight: 700; }
+  .hb.extract-hl { background: #fdf1cc !important; outline: 1px solid #e8c36a; }
+
+  #packet-input-wrap {
+    padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; min-height: 0;
+    background: var(--panel-alt);
+  }
+  #packet-input-wrap.drop-over { background: var(--accent-soft); outline: 2px dashed var(--accent); outline-offset: -4px; }
+  #hex-input {
+    flex: 1; min-height: 76px; resize: none; width: 100%; padding: 6px 8px;
+    border: 1px solid var(--line); border-radius: 5px; background: var(--panel);
+    font-family: var(--mono); font-size: 11.5px; line-height: 1.4;
+  }
+  #hex-status { font-size: 11.5px; color: var(--muted); min-height: 16px; }
+  #packet-pane.drop-over { outline: 2px dashed var(--accent); outline-offset: -4px; }
+  #hex-popover {
+    display: none; position: fixed; top: calc(var(--bar-h, 48px) + 4px); right: 12px; z-index: 50;
+    width: min(560px, 92vw); height: 300px; border: 1px solid var(--line); border-radius: 8px;
+    box-shadow: 0 8px 28px rgba(15, 23, 42, .18); background: var(--panel-alt);
+  }
+  #hex-popover.open { display: flex; }
+  #hex-popover #packet-input-wrap { flex: 1; border-radius: 8px; }
+  #dissect-wrap { padding: 8px 12px; overflow: auto; min-height: 0; background: var(--panel); }
+  #dissect-status { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+  #dissect-status.err { color: var(--err); }
+  #dissect-tree { font-family: var(--mono); font-size: 11.5px; line-height: 1.45; }
+  #dissect-tree details > summary { cursor: pointer; list-style: none; }
+  #dissect-tree details > summary::before { content: "▸ "; color: var(--muted); }
+  #dissect-tree details[open] > summary::before { content: "▾ "; }
+  #dissect-tree .dn { white-space: pre-wrap; word-break: break-word; border-radius: 3px; padding: 0 2px; }
+  #dissect-tree .dleaf { padding-left: 14px; }
+  #dissect-tree .dkids { padding-left: 14px; }
+  #dissect-tree .dn.has-bytes:hover, #dissect-tree .dn.hex-hl { background: #fdf1cc; box-shadow: inset 0 0 0 1px #e8c36a; }
+  #dissect-tree .dn.proto { font-weight: 600; }
+  #hex-status.err { color: var(--err); font-weight: 600; }
+  .custom-entry-box {
+    display: none; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;
+    padding: 6px 8px; border: 1px solid var(--line); border-radius: 5px; background: var(--panel);
+    font-size: 11px;
+  }
+  .custom-entry-box.open { display: grid; }
+  .custom-entry-box label { display: flex; flex-direction: column; gap: 2px; color: var(--muted); }
+  .custom-entry-box input { padding: 3px 5px; border: 1px solid var(--line); border-radius: 4px; font-family: var(--mono); font-size: 11.5px; }
+  .port-entry-cite { grid-column: 1 / -1; color: var(--muted); font-size: 10.5px; overflow-wrap: anywhere; }
+  .g-node.assumed rect { stroke: var(--purple); stroke-dasharray: 6 3; }
+  .g-node.assumed text.n-meta { fill: var(--purple); }
+  .stage-col-bg.assumed-stage { fill: var(--purple-soft); stroke: #b9a7ed; }
+  .step-chip.assumed { border-color: #b9a7ed; background: var(--purple-soft); color: var(--purple); }
+  .step-chip.assumed.active { background: var(--purple); color: #fff; border-color: var(--purple); }
+  .assumed-note { margin-top: 7px; padding: 6px 8px; border: 1px solid #b9a7ed; border-radius: 5px; background: var(--purple-soft); color: var(--purple); font-size: 11.5px; }
+
+  /* Right inspector cards */
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+    padding: 10px 12px;
+  }
+  .card-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid #eef2f6;
+  }
+  .card-head h3 { margin: 0; font-size: 12.5px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  .ab-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .ab-grid section { min-width: 0; }
+  .ab-grid p, .ab-grid li { overflow-wrap: anywhere; }
+  .ab-grid ul { padding-left: 1.4em; }
+  .badge {
+    display: inline-block; padding: 2px 7px; border-radius: 4px;
+    font-family: var(--mono); font-size: 11px; font-weight: 700; text-transform: uppercase;
+  }
+  .badge.matched { background: var(--ok-soft); color: var(--ok); }
+  .badge.wildcard { background: #eef2f6; color: #3c4b5c; }
+  .badge.ambiguous { background: var(--warn-soft); color: var(--warn); }
+  .badge.miss, .badge.undecidable { background: var(--err-soft); color: var(--err); }
+  .kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 10px; font-size: 12px; }
+  .kv { display: flex; justify-content: space-between; gap: 6px; border-bottom: 1px dotted #e8edf3; padding-bottom: 2px; }
+  .kv .k { color: var(--muted); }
+  .kv .v { font-family: var(--mono); font-weight: 600; text-align: right; }
+  .cite-list { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+  .cite-item {
+    padding: 5px 7px; border-radius: 5px; background: var(--panel-alt);
+    border: 1px solid #e6ecf2; font-family: var(--mono); font-size: 11px;
+    display: flex; flex-direction: column; gap: 2px;
+  }
+  .cite-top { display: flex; justify-content: space-between; gap: 6px; font-weight: 600; color: var(--text); flex-wrap: wrap; overflow-wrap: anywhere; }
+  .cite-sub { color: var(--muted); display: flex; justify-content: space-between; gap: 6px; }
+  .cite-origin { color: var(--accent); font-weight: 600; }
+  .data-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+  .data-table th {
+    text-align: left; font-size: 10.5px; text-transform: uppercase; letter-spacing: .03em;
+    color: var(--muted); padding: 4px 5px; border-bottom: 1px solid var(--line);
+  }
+  .data-table td {
+    padding: 5px 5px; border-bottom: 1px solid #eef2f6; vertical-align: top;
+    font-family: var(--mono); word-break: break-all;
+  }
+  .data-table tr.hl-row:hover { background: #fff9e6; cursor: pointer; }
+  .val-bytes { color: var(--ok); font-weight: 600; }
+  .val-bits { color: var(--purple); font-weight: 700; }
+  .val-undec { color: var(--err); font-weight: 600; }
+  .note-box {
+    margin-top: 6px; padding: 6px 8px; border-radius: 5px;
+    background: var(--warn-soft); border: 1px solid var(--warn-border);
+    color: var(--warn); font-size: 11.5px;
+  }
+  .empty-note { color: var(--muted); font-size: 12px; font-style: italic; }
+
+  @media (max-width: 1100px) {
+    #workspace { grid-template-columns: 1fr; grid-template-rows: 1fr 380px; }
+    #left-pane { border-right: none; border-bottom: 1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<header id="topbar">
+  <h1>TD3 Cancun/Flex Parser</h1>
+  <span id="engine-status" class="engine-pill"><span class="engine-dot"></span>Loading wasm…</span>
+  <div class="preset-bar" id="preset-bar" role="group" aria-label="Packet presets"></div>
+  <div class="topbar-right">
+    <label class="ctrl-group">
+      <span title="FWD-13 N3: P0's control is not evidence for P1's CTRL_ID">P1 CTRL_ID</span>
+      <select id="ctrl-mode">
+        <option value="none" selected>unknown / None (N3 default)</option>
+        <option value="0">0 (explicit override)</option>
+        <option value="4">4 (QinQ ambiguity)</option>
+        <option value="custom">custom…</option>
+      </select>
+      <input id="ctrl-custom" type="number" min="0" max="255" value="0" style="width:58px;display:none" aria-label="Custom CTRL_ID">
+    </label>
+    <button class="btn" id="btn-custom-entry" type="button" title="Explicit P0 ING_DEVICE_PORT input; default observed in a stock SONiC boot">P0 port entry…</button>
+    <button class="btn" id="btn-hex" type="button" title="Show or edit the packet bytes as hex" aria-expanded="false" aria-controls="hex-popover">Packet hex</button>
+    <button class="btn" id="btn-pcap" type="button" title="Import first frame from a .pcap or .pcapng capture">Import .pcap</button>
+    <input id="pcap-file" type="file" accept=".pcap,.pcapng,.cap" hidden>
+  </div>
+</header>
+
+<div id="hex-popover" role="dialog" aria-label="Packet hex">
+  <div id="packet-input-wrap">
+        <div class="pane-head">
+          <h2>Packet hex</h2>
+          <div style="display:flex;gap:5px">
+            <button class="btn primary" id="btn-trace-hex" type="button">Trace</button>
+          </div>
+        </div>
+        <div class="custom-entry-box" id="custom-entry-box">
+          <div class="port-entry-cite"><strong>P0 ING_DEVICE_PORT input.</strong> Default <em>observed</em> from ING_DEVICE_PORT[1] in a stock SONiC boot. All fields are editable; no P0 row is fabricated from CIH.</div>
+          <label><span>P0 CTRL_ID (dec)</span><input id="entry-ctrl" type="number" min="0" max="255" value="0"></label>
+          <label><span>P0 Context (hex)</span><input id="entry-ctx" value="0x0006"></label>
+          <label><span>P0 HdrType (hex)</span><input id="entry-ht" value="0x0000"></label>
+          <label><span>P0 Offset (dec)</span><input id="entry-off" type="number" min="0" max="126" step="2" value="0"></label>
+        </div>
+        <textarea id="hex-input" spellcheck="false" aria-label="Packet bytes in hexadecimal" placeholder="Paste raw Ethernet frame hex or drop a .pcap/.pcapng file here…"></textarea>
+        <div id="hex-status"></div>
+      </div>
+</div>
+
+<main id="workspace">
+  <section id="left-pane">
+    <div id="graph-wrap">
+      <div id="graph-toolbar">
+        <div class="seg-switch" id="graph-mode-switch" role="group" aria-label="Graph scope">
+          <button type="button" data-mode="focus" class="active">Traced path (P0–P2)</button>
+          <button type="button" data-mode="p1">All P1 rules</button>
+          <button type="button" data-mode="all">All 11 stages (P0–P2)</button>
+        </div>
+        <label class="ctrl-group" style="cursor:pointer">
+          <input type="checkbox" id="chk-wildcards" checked> Show wildcards
+        </label>
+        <div class="legend-inline">
+          <span class="legend-item"><span class="swatch" style="background:#d6eff5;border-color:#075969"></span>Current</span>
+          <span class="legend-item"><span class="swatch" style="background:#e6f4f7;border-color:#0b7285"></span>Visited</span>
+          <span class="legend-item"><span class="swatch" style="background:#fef6e7;border-color:#9a5b08"></span>Also matched</span>
+          <span class="legend-item"><span class="swatch" style="background:#fef0ef;border-color:#b42318"></span>Undecidable</span>
+          <span class="legend-item"><span class="swatch" style="background:#f1ecfd;border-color:#6741d9"></span>Assumed P2 entry</span>
+        </div>
+        <div style="margin-left:auto;display:flex;gap:4px">
+          <button class="btn" id="btn-zoom-out" type="button" title="Zoom out">−</button>
+          <button class="btn" id="btn-zoom-fit" type="button" title="Fit graph">Fit</button>
+          <button class="btn" id="btn-zoom-in" type="button" title="Zoom in">+</button>
+        </div>
+      </div>
+      <div id="graph-viewport">
+        <svg id="graph-svg"></svg>
+      </div>
+    </div>
+
+    <div id="stepper-bar">
+      <div class="stepper-row">
+        <button class="btn" id="btn-reset" type="button" title="Jump to first stage">Reset</button>
+        <button class="btn" id="btn-prev" type="button">Prev</button>
+        <input id="step-slider" type="range" min="0" max="0" value="0" aria-label="Parser stage step">
+        <span id="step-label">Step 0 / 0</span>
+        <button class="btn" id="btn-next" type="button">Next</button>
+        <button class="btn" id="btn-play" type="button">Play</button>
+        <div class="timeline-chips" id="timeline-chips"></div>
+      </div>
+      <div id="undecidable-banner" role="status"></div>
+    </div>
+
+    <div id="packet-pane">
+      <div id="hex-grid-wrap">
+        <div class="pane-head">
+          <h2>Packet Window &amp; Byte Cursor</h2>
+          <div class="legend-inline">
+            <span class="legend-item"><span class="swatch" style="background:#0b7285"></span>Cursor</span>
+            <span class="legend-item"><span class="swatch" style="background:#e6f4f7;border-color:#8ec8d4"></span>TCAM window</span>
+            <span class="legend-item"><span class="swatch" style="background:#f1ecfd;border-color:#6741d9"></span>NHO (+2B)</span>
+            <span class="legend-item"><span class="swatch" style="background:#fdf1cc;border-color:#e8c36a"></span>Hover</span>
+          </div>
+        </div>
+        <table class="hex-table" id="hex-table"></table>
+      </div>
+      <div id="dissect-wrap">
+        <div class="pane-head">
+          <h2>Wireshark dissection</h2>
+          <span style="font-size:10.5px;color:var(--muted)">Wiregasm 2.1.0 · Wireshark 4.6 dissectors</span>
+        </div>
+        <div id="dissect-status">Loading Wireshark (about 22 MB, pinned by hash)…</div>
+        <div id="dissect-tree" aria-label="Wireshark protocol tree"></div>
+      </div>
+    </div>
+  </section>
+
+  <aside id="right-pane" aria-label="Per-stage details and containers">
+    <div class="card" id="card-decisions">
+      <div class="card-head">
+        <h3>Forwarding decision</h3>
+        <label>Ingress port <input id="decision-port" type="number" min="1" max="130" value="1" style="width:4em"></label>
+      </div>
+      <details class="empty-note" id="decision-state-tools">
+        <summary>Decision state</summary>
+        <p id="decision-source">Stock Cancun initialization</p>
+        <label>Exported state <input id="decision-state-file" type="file" accept=".json"></label>
+        <p><label>Run <input id="decision-run" type="text" maxlength="200" placeholder="Guest and run ID"></label></p>
+        <p><label>Through sequence <input id="decision-through" type="number" min="1" placeholder="End of journal"></label></p>
+        <label>Guest S-channel log <input id="decision-log" type="file" accept=".jsonl,.gz,.log"></label>
+        <p><button class="btn" id="decision-reset" type="button">Stock state</button>
+        <a class="btn" id="decision-export" download="td3-flex-guest-state.json" hidden>Save guest state</a></p>
+        <div id="decision-import-status" role="status"></div>
+      </details>
+      <div id="decision-trace" class="empty-note" aria-live="polite"></div>
+    </div>
+    <details class="card" id="package-ab">
+      <summary>Compare Cancun packages</summary>
+      <p class="empty-note">Both packages trace the current packet with the same parser entry controls.</p>
+      <label>Custom shim sample <select id="package-ab-sample"></select></label>
+      <button class="btn" id="package-ab-use-sample" type="button">Trace sample</button>
+      <p><label>Package B state <input id="package-ab-file" type="file" accept=".json"></label>
+      <button class="btn" id="package-ab-reset" type="button" disabled>Use built-in shim</button></p>
+      <p id="package-ab-status" role="status"></p>
+      <div class="ab-grid" id="package-ab-results"></div>
+    </details>
+    <div class="card" id="card-stage">
+      <div class="card-head">
+        <h3 id="stage-card-title">Stage Match</h3>
+        <span id="stage-outcome-badge" class="badge matched">—</span>
+      </div>
+      <div id="stage-details-body" class="empty-note">Select a preset or paste hex to trace.</div>
+    </div>
+
+    <div class="card" id="card-gate">
+      <div class="card-head">
+        <h3>Byte Gate &amp; Advance</h3>
+        <span id="gate-badge" class="badge wildcard">—</span>
+      </div>
+      <div id="gate-details-body" class="empty-note">—</div>
+    </div>
+
+    <div class="card" id="card-extractions">
+      <div class="card-head">
+        <h3>Stage HFE Extractions</h3>
+        <span id="ext-count" class="mono" style="color:var(--muted)">0</span>
+      </div>
+      <div id="extractions-body" class="empty-note">None on this stage.</div>
+    </div>
+
+    <div class="card" id="card-containers">
+      <div class="card-head">
+        <h3>Containers</h3>
+        <div class="seg-switch" id="cont-mode-switch">
+          <button type="button" data-cmode="step" class="active">Through step</button>
+          <button type="button" data-cmode="final">Final bus</button>
+        </div>
+      </div>
+      <div id="containers-body" class="empty-note">No containers populated yet.</div>
+    </div>
+  </aside>
+</main>
+
+<!-- Offline classic-script data payloads (no server, no fetch) -->
+<script src="state.js"></script>
+<script src="graph.js"></script>
+<script src="wasm.js"></script>
+<script src="decisions.js"></script>
+<script src="package-ab.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  // -------------------------------------------------------------------------
+  // 1. Packet presets (byte-for-byte identical to differential_test.py)
+  // -------------------------------------------------------------------------
+  function ipv4Header(proto, totalLen, src, dst, ttl) {
+    const s = src || [192, 0, 2, 1];
+    const d = dst || [192, 0, 2, 2];
+    const h = [
+      0x45, 0x00, (totalLen >> 8) & 0xff, totalLen & 0xff,
+      0x00, 0x01, 0x00, 0x00, ttl === undefined ? 0x40 : ttl, proto & 0xff, 0x00, 0x00,
+      s[0], s[1], s[2], s[3], d[0], d[1], d[2], d[3],
+    ];
+    let sum = 0;
+    for (let i = 0; i < 20; i += 2) sum += (h[i] << 8) | h[i + 1];
+    while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
+    const csum = (~sum) & 0xffff;
+    h[10] = (csum >> 8) & 0xff;
+    h[11] = csum & 0xff;
+    return h;
+  }
+  function hexBytes(s) {
+    const out = [];
+    for (let i = 0; i < s.length; i += 2) out.push(parseInt(s.slice(i, i + 2), 16));
+    return out;
+  }
+  function eth(et) {
+    return hexBytes("00112233445500aabbccddee").concat([(et >> 8) & 0xff, et & 0xff]);
+  }
+  function pad64(arr) {
+    const out = arr.slice();
+    while (out.length < 64) out.push(0);
+    return new Uint8Array(out);
+  }
+  function u16be(n) { return [(n >> 8) & 0xff, n & 0xff]; }
+  const TCP_HDR = [0x30, 0x39, 0x00, 0x50, 0, 0, 0, 1, 0, 0, 0, 0, 0x50, 0x02, 0x20, 0x00, 0, 0, 0, 0];
+  const INNER_ETH_V4_TCP = eth(0x0800).concat(ipv4Header(6, 40), TCP_HDR);
+
+  const vxlanPayload = [0x08, 0, 0, 0, 0x00, 0x03, 0xe8, 0x00].concat(INNER_ETH_V4_TCP);
+  const udp4789 = [0xc0, 0x00].concat(u16be(4789), u16be(8 + vxlanPayload.length), [0, 0]);
+  const vxlanGpePayload = [0x0c, 0, 0, 3, 0x12, 0x34, 0x56, 0x00].concat(INNER_ETH_V4_TCP);
+  const udp4790 = [0xc0, 0x00].concat(u16be(4790), u16be(8 + vxlanGpePayload.length), [0, 0]);
+  const mplsWord = ((1000 << 12) | (0 << 9) | (1 << 8) | 64) >>> 0;
+  const mplsLabel = [(mplsWord >>> 24) & 0xff, (mplsWord >>> 16) & 0xff, (mplsWord >>> 8) & 0xff, mplsWord & 0xff];
+  const grePayload = [0x00, 0x00, 0x08, 0x00].concat(ipv4Header(6, 40), TCP_HDR);
+  // Ethernet header with explicit destination MAC (multicast/broadcast frames).
+  function ethTo(dstHex, et) {
+    return hexBytes(dstHex + "00aabbccddee").concat([(et >> 8) & 0xff, et & 0xff]);
+  }
+  function ipv6Header(nextHdr, payloadLen, srcHex, dstHex, hopLimit) {
+    return [0x60, 0x00, 0x00, 0x00].concat(u16be(payloadLen), [nextHdr, hopLimit === undefined ? 64 : hopLimit],
+      hexBytes(srcHex), hexBytes(dstHex));
+  }
+  // ARP request: who-has 192.0.2.2 tell 192.0.2.1.
+  const ARP_REQ = [0x00, 0x01, 0x08, 0x00, 6, 4, 0x00, 0x01]
+    .concat(hexBytes("00aabbccddee"), [192, 0, 2, 1], [0, 0, 0, 0, 0, 0], [192, 0, 2, 2]);
+  // ICMPv6 Neighbor Solicitation for 2001:db8::2 with a source link-layer address option.
+  const ND_NS = [135, 0, 0x00, 0x00, 0, 0, 0, 0]
+    .concat(hexBytes("20010db8000000000000000000000002"), [1, 1], hexBytes("00aabbccddee"));
+  // SRv6: IPv6 + Segment Routing Header (type 4, one segment) + inner IPv6/TCP.
+  const SRV6_INNER = ipv6Header(6, TCP_HDR.length,
+    "20010db8000000000000000000000001", "20010db8000000000000000000000002").concat(TCP_HDR);
+  const SRH = [41, 2, 4, 0, 0, 0, 0, 0].concat(hexBytes("fc000000000000000000000000000001"));
+  // OSPFv2 Hello to AllSPFRouters (224.0.0.5): 24 B header + 20 B hello body.
+  const OSPF_HELLO = [2, 1].concat(u16be(44), [192, 0, 2, 1], [0, 0, 0, 0], [0, 0], [0, 0], [0, 0, 0, 0, 0, 0, 0, 0],
+    [255, 255, 255, 0], u16be(10), [0x02, 1], [0, 0, 0, 40], [0, 0, 0, 0], [0, 0, 0, 0]);
+
+  const PRESETS = [
+    {
+      id: "ipv4_tcp", label: "IPv4/TCP",
+      desc: "Untagged Ethernet + IPv4 (IHL=5) + TCP dst 80",
+      bytes: pad64(eth(0x0800).concat(ipv4Header(6, 40), TCP_HDR)),
+    },
+    {
+      id: "dot1q", label: "802.1Q",
+      desc: "802.1Q (0x8100, VID 100) + IPv4/TCP",
+      bytes: pad64(eth(0x8100).concat([0x00, 0x64, 0x08, 0x00], ipv4Header(6, 40), TCP_HDR)),
+    },
+    {
+      id: "qinq", label: "QinQ",
+      desc: "802.1ad (0x88A8, VID 200) + 802.1Q (0x8100, VID 100) + IPv4/TCP",
+      bytes: pad64(eth(0x88a8).concat([0x00, 0xc8, 0x81, 0x00, 0x00, 0x64, 0x08, 0x00], ipv4Header(6, 40), TCP_HDR)),
+    },
+    {
+      id: "ipv6_ext", label: "IPv6+Ext",
+      desc: "Untagged Ethernet + IPv6 + Hop-by-Hop (8 B) + TCP",
+      bytes: pad64(eth(0x86dd).concat(
+        [0x60, 0x00, 0x00, 0x00, 0x00, 0x1c, 0x00, 0x40],
+        hexBytes("20010db800000000000000000000000120010db8000000000000000000000002"),
+        [0x06, 0x00, 0, 0, 0, 0, 0, 0],
+        TCP_HDR
+      )),
+    },
+    {
+      id: "vxlan", label: "VXLAN",
+      desc: "Eth + IPv4 + UDP/4789 + VXLAN + inner Eth/IPv4/TCP",
+      bytes: pad64(eth(0x0800).concat(ipv4Header(17, 20 + udp4789.length + vxlanPayload.length), udp4789, vxlanPayload)),
+    },
+    {
+      id: "vxlan_gpe_4790", label: "VXLAN-GPE 4790",
+      desc: "Eth + IPv4 + UDP/4790 (stock CIH rule P1.2[92]) + VXLAN-GPE + inner Eth",
+      bytes: pad64(eth(0x0800).concat(ipv4Header(17, 20 + udp4790.length + vxlanGpePayload.length), udp4790, vxlanGpePayload)),
+    },
+    {
+      id: "mpls", label: "MPLS",
+      desc: "Eth + 0x8847 MPLS (label 1000, S=1) + IPv4/TCP",
+      bytes: pad64(eth(0x8847).concat(mplsLabel, ipv4Header(6, 40), TCP_HDR)),
+    },
+    {
+      id: "gre", label: "GRE",
+      desc: "Eth + IPv4 proto 47 + GRE (0x0800) + inner IPv4/TCP",
+      bytes: pad64(eth(0x0800).concat(ipv4Header(47, 20 + grePayload.length), grePayload)),
+    },
+    {
+      id: "srv6", label: "SRv6",
+      desc: "Eth + IPv6 (NH 43) + SRH type 4, 1 segment fc00::1 + inner IPv6/TCP",
+      bytes: pad64(eth(0x86dd).concat(
+        ipv6Header(43, SRH.length + SRV6_INNER.length, "20010db8000000000000000000000001", "fc000000000000000000000000000001"),
+        SRH, SRV6_INNER)),
+    },
+    {
+      id: "arp", label: "ARP",
+      desc: "Broadcast Ethernet + ARP request (who-has 192.0.2.2)",
+      bytes: pad64(ethTo("ffffffffffff", 0x0806).concat(ARP_REQ)),
+    },
+    {
+      id: "ipv6_nd", label: "IPv6 ND",
+      desc: "Eth to 33:33:ff:00:00:02 + IPv6 (hop limit 255, fe80::1 → ff02::1:ff00:2) + ICMPv6 NS",
+      bytes: pad64(ethTo("3333ff000002", 0x86dd).concat(
+        ipv6Header(58, ND_NS.length, "fe800000000000000000000000000001", "ff0200000000000000000001ff000002", 255),
+        ND_NS)),
+    },
+    {
+      id: "ospf_hello", label: "OSPF bcast",
+      desc: "Eth to 01:00:5e:00:00:05 + IPv4 proto 89, TTL 1, dst 224.0.0.5 + OSPFv2 Hello",
+      bytes: pad64(ethTo("01005e000005", 0x0800).concat(
+        ipv4Header(89, 20 + OSPF_HELLO.length, [192, 0, 2, 1], [224, 0, 0, 5], 1), OSPF_HELLO)),
+
+    },
+  ];
+
+  // -------------------------------------------------------------------------
+  // 2. Utilities: hex, formatting, byte-gate flags, pcap/pcapng first frame
+  // -------------------------------------------------------------------------
+  function bytesToHex(bytes, spaced) {
+    let out = "";
+    for (let i = 0; i < bytes.length; i++) {
+      if (spaced && i > 0) out += (i % 16 === 0) ? "\n" : " ";
+      out += bytes[i].toString(16).padStart(2, "0");
+    }
+    return out;
+  }
+
+  function parseHexInput(text) {
+    // Strip optional tcpdump-style leading offset prefixes like "0x0010:" or "0010:" per line.
+    const lines = text.split(/\r?\n/);
+    const cleaned = lines.map(line => line.replace(/^\s*(?:0x)?[0-9a-fA-F]{3,8}:\s+/, "")).join(" ");
+    const nibbles = [];
+    for (let i = 0; i < cleaned.length; i++) {
+      const c = cleaned[i];
+      if (c === " " || c === "\t" || c === ":" || c === "-" || c === ",") continue;
+      if (c === "0" && (cleaned[i + 1] === "x" || cleaned[i + 1] === "X")) { i++; continue; }
+      const v = parseInt(c, 16);
+      if (Number.isNaN(v)) return { error: `Invalid hex character '${c}' at offset ${i}` };
+      nibbles.push(v);
+    }
+    if (nibbles.length === 0) return { error: "Enter at least one byte of hex data." };
+    if (nibbles.length % 2 !== 0) return { error: "Odd number of hex digits." };
+    const bytes = new Uint8Array(nibbles.length / 2);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = (nibbles[i * 2] << 4) | nibbles[i * 2 + 1];
+    return { bytes };
+  }
+
+  function parseFirstPcapFrame(buf) {
+    const dv = new DataView(buf);
+    if (buf.byteLength < 24) return { error: "File too small to be a .pcap or .pcapng capture." };
+    const magic = dv.getUint32(0, false);
+    // Standard libpcap (LE/BE, usec/nsec)
+    if (magic === 0xd4c3b2a1 || magic === 0x4d3cb2a1 || magic === 0xa1b2c3d4 || magic === 0xa1b23c4d) {
+      const le = (magic === 0xd4c3b2a1 || magic === 0x4d3cb2a1);
+      if (buf.byteLength < 40) return { error: "pcap file contains no packet records." };
+      const inclLen = dv.getUint32(24 + 8, le);
+      if (40 + inclLen > buf.byteLength) return { error: `First pcap packet truncated (need ${inclLen} B).` };
+      return { bytes: new Uint8Array(buf, 40, inclLen), format: "pcap" };
+    }
+    // pcapng: Section Header Block type 0x0a0d0d0a
+    if (magic === 0x0a0d0d0a) {
+      if (buf.byteLength < 28) return { error: "Truncated pcapng Section Header Block." };
+      const bom = dv.getUint32(8, false);
+      const le = (bom === 0x4d3c2b1a);
+      let off = 0;
+      while (off + 12 <= buf.byteLength) {
+        const btype = dv.getUint32(off, le);
+        const blen = dv.getUint32(off + 4, le);
+        if (blen < 12 || off + blen > buf.byteLength) break;
+        if (btype === 0x00000006 && blen >= 32) { // Enhanced Packet Block
+          const capLen = dv.getUint32(off + 20, le);
+          if (off + 28 + capLen <= off + blen) {
+            return { bytes: new Uint8Array(buf, off + 28, capLen), format: "pcapng EPB" };
+          }
+        } else if (btype === 0x00000003 && blen >= 16) { // Simple Packet Block
+          const pktLen = dv.getUint32(off + 8, le);
+          const avail = Math.min(pktLen, blen - 16);
+          return { bytes: new Uint8Array(buf, off + 12, avail), format: "pcapng SPB" };
+        }
+        off += blen;
+      }
+      return { error: "No packet block found in pcapng file." };
+    }
+    return { error: `Unrecognized capture magic 0x${magic.toString(16).padStart(8, "0")}.` };
+  }
+
+  function hex(n, width) {
+    if (n === null || n === undefined) return "null";
+    return "0x" + (n >>> 0).toString(16).padStart(width || 1, "0");
+  }
+
+  function byteGateFlags(val) {
+    const names = [];
+    if (val & 1) names.push("CONTINUE");
+    if (val & 2) names.push("END_THIS_HME");
+    if (val & 4) names.push("END_ALL");
+    return names.length ? names.join(" | ") : "NOP";
+  }
+
+  const UNDECIDABLE_EXPLANATIONS = {
+    ACTION_IF_BYTES_ENOUGH: "Byte-gate ACTION_IF_BYTES_ENOUGH asserts an unobserved combined overlay (e.g. non-terminal P1 action 5, P2 action 3, P0/P2 action 5, or actions 6/7); hardware precedence is unrecovered so the model stops without guessing.",
+    ACTION_IF_BYTES_NOT_ENOUGH: "Packet window is shorter than VALID_BYTES_NEEDED and ACTION_IF_BYTES_NOT_ENOUGH is outside the decided END_ALL-without-HFE boundary.",
+    SHORT_END_ALL_HFE_SIDE_EFFECTS: "Short window triggers END_ALL on a row with HFE_VALID=1; extraction side effects on short END_ALL are unrecovered.",
+    CTRL_ID: "One or more candidate rows key on CTRL_ID and CTRL_ID is unknown (None); the model fails closed instead of assuming a port CTRL_ID.",
+    TCAM_NO_MATCH: "No programmed TCAM row (and no zero-mask wildcard) matched the stage input.",
+    TCAM_NO_VALID_ROWS: "No valid TCAM rows are programmed in this stage.",
+    PKT_DATA_SHORT: "A candidate TCAM row cares about packet-window bytes past the end of the frame.",
+    IP_PARSER1_ENTRY: "Frame is shorter than the 14-byte Ethernet header required to form the IP_PARSER1 entry boundary.",
+    HDR_TYPE_CARRY: "Row continues with CONTEXT_ID_UPDATE_MASK=0; carry semantics are outside the bounded model.",
+  };
+
+  function escHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  // -------------------------------------------------------------------------
+  // 3. Offline state & graph indices + WebAssembly runtime
+  // -------------------------------------------------------------------------
+  const STATE = window.TD3_FLEX_PARSER_STATE;
+  const GRAPH = window.TD3_FLEX_PARSER_GRAPH;
+  const WASM_META = window.TD3_FLEX_PARSER_WASM_META;
+  const WASM_B64 = window.TD3_FLEX_PARSER_WASM_B64;
+  const SHIM_PACKAGE = window.TD3_FLEX_PACKAGE_B;
+
+  const ROW_BY_ADDR = new Map();
+  if (STATE && Array.isArray(STATE.rows)) {
+    for (const r of STATE.rows) ROW_BY_ADDR.set(r.address_u32 >>> 0, r);
+  }
+  const STAGE_BY_NAME = new Map();
+  if (GRAPH && Array.isArray(GRAPH.stages)) {
+    for (const sp of GRAPH.stages) STAGE_BY_NAME.set(sp.stage, sp);
+  }
+
+  function citeAddr(addr) {
+    if (addr === null || addr === undefined) return null;
+    const row = ROW_BY_ADDR.get(addr >>> 0);
+    if (!row) return { table: "(unwritten)", row_index: null, address: hex(addr, 8), origin: "not written by CIH" };
+    return { table: row.table, row_index: row.row_index, address: row.address, origin: row.origin };
+  }
+
+  let wasmExports = null;
+  let loadedRowCount = 0;
+
+  function decodeBase64(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function initWasm() {
+    const pill = document.getElementById("engine-status");
+    try {
+      if (!WASM_B64) throw new Error("wasm.js is missing; this page requires the compiled WebAssembly bundle");
+      const wasmBytes = decodeBase64(WASM_B64);
+      const { instance } = await WebAssembly.instantiate(wasmBytes, {});
+      wasmExports = instance.exports;
+      const rows = loadParserState(STATE);
+      loadedRowCount = rows;
+      window.TD3_DECISIONS.setup(wasmExports, STATE, () => app.packetBytes);
+      const shaShort = WASM_META ? WASM_META.wasm_sha256.slice(0, 8) : "wasm";
+      pill.innerHTML = `<span class="engine-dot"></span>Rust→wasm · ${rows} CIH rows · P0–P2`;
+      pill.title = `TD3 Flex parser WebAssembly engine (${WASM_META ? WASM_META.wasm_bytes : wasmBytes.length} B, sha256:${shaShort})`;
+      const h = document.getElementById("topbar").getBoundingClientRect().height;
+      document.documentElement.style.setProperty("--bar-h", `${Math.ceil(h)}px`);
+      return true;
+    } catch (e) {
+      pill.classList.add("error");
+      pill.textContent = "WASM init failed: " + e.message;
+      return false;
+    }
+  }
+
+  function readWasmBytes(ptr, len) {
+    const slice = new Uint8Array(wasmExports.memory.buffer, ptr, len).slice();
+    return new TextDecoder("utf-8").decode(slice);
+  }
+
+  function loadParserState(state) {
+    const bytes = new TextEncoder().encode(JSON.stringify(state));
+    const ptr = wasmExports.alloc(bytes.length);
+    try {
+      new Uint8Array(wasmExports.memory.buffer, ptr, bytes.length).set(bytes);
+      const rows = wasmExports.load_state_json(ptr, bytes.length);
+      if (rows < 0) throw new Error(readWasmBytes(wasmExports.last_error_ptr(), wasmExports.last_error_len()));
+      return rows;
+    } finally {
+      wasmExports.dealloc(ptr, bytes.length);
+    }
+  }
+
+  function runWasmTrace(pktBytes, opts) {
+    if (!wasmExports) return null;
+    const ptr = pktBytes.length ? wasmExports.alloc(pktBytes.length) : 0;
+    if (pktBytes.length) {
+      new Uint8Array(wasmExports.memory.buffer, ptr, pktBytes.length).set(pktBytes);
+    }
+    const hasCtrl = opts.control === null ? 0 : 1;
+    const ctrlVal = opts.control === null ? 0 : (opts.control & 0xff);
+    const rc = wasmExports.trace_ingress_packet(
+      ptr,
+      pktBytes.length,
+      hasCtrl,
+      ctrlVal,
+      opts.p0Control,
+      opts.p0Context,
+      opts.p0HeaderType,
+      opts.p0Offset
+    );
+    if (pktBytes.length) wasmExports.dealloc(ptr, pktBytes.length);
+    if (rc < 0) {
+      const err = readWasmBytes(wasmExports.last_error_ptr(), wasmExports.last_error_len());
+      throw new Error(err || "trace_ingress_packet error");
+    }
+    const jsonText = readWasmBytes(wasmExports.result_ptr(), wasmExports.result_len());
+    const trace = JSON.parse(jsonText);
+    // Keep per-parser traces/citations intact and expose one chronological
+    // P0 → P1 → P2 step list to the graph, slider and inspector.
+    trace.stages = [];
+    for (const key of ["p0", "p1", "p2"]) {
+      if (trace[key]) trace.stages.push(...trace[key].stages);
+    }
+    return trace;
+  }
+
+  function parserTraceAt(trace, step) {
+    if (!trace || !trace.stages.length) return null;
+    const st = trace.stages[Math.max(0, Math.min(step, trace.stages.length - 1))];
+    return st ? trace[`p${st.parser}`] : null;
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. Application state & UI wiring
+  // -------------------------------------------------------------------------
+  const app = {
+    presetId: "dot1q",
+    packetBytes: PRESETS[1].bytes,
+    packetSource: PRESETS[1].desc,
+    trace: null,
+    step: 0,
+    graphMode: "focus", // focus | p1 | all
+    showWildcards: true,
+    contMode: "step",   // step | final
+    customEntryOpen: false, // show/hide the explicit P0 port-entry editor
+    hoverRange: null,   // { start, end } in packet bytes
+    selectedStaticRule: null, // { stage, row }
+    playTimer: null,
+    viewBox: { x: 0, y: 0, w: 1000, h: 420 },
+    graphBounds: { w: 1000, h: 420 },
+  };
+
+  function readEntryOpts() {
+    function numberField(id, label, max) {
+      const raw = document.getElementById(id).value.trim();
+      const value = Number(raw);
+      if (!raw || !Number.isInteger(value) || value < 0 || value > max) {
+        throw new Error(`${label} must be an integer in 0..${max}`);
+      }
+      return value;
+    }
+    const mode = document.getElementById("ctrl-mode").value;
+    const offset = numberField("entry-off", "P0 offset", 126);
+    if (offset % 2) throw new Error("P0 offset must be even (ING_DEVICE_PORT encodes 2-byte units)");
+    return {
+      control: mode === "none" ? null : numberField(mode === "custom" ? "ctrl-custom" : "ctrl-mode", "P1 CTRL_ID", 255),
+      p0Control: numberField("entry-ctrl", "P0 CTRL_ID", 0xff),
+      p0Context: numberField("entry-ctx", "P0 context", 0xffff),
+      p0HeaderType: numberField("entry-ht", "P0 header type", 0xffff),
+      p0Offset: offset,
+    };
+  }
+
+  function runTraceAndRender(resetStep) {
+    stopPlay();
+    app.selectedStaticRule = null;
+    try {
+      const opts = readEntryOpts();
+      app.trace = runWasmTrace(app.packetBytes, opts);
+      const maxStep = Math.max(0, (app.trace ? app.trace.stages.length : 1) - 1);
+      app.step = resetStep ? 0 : Math.min(app.step, maxStep);
+      renderAll(true);
+      window.TD3_DECISIONS.render();
+      renderPackageAb(opts);
+      if (document.getElementById("hex-status").classList.contains("err")) setHexStatus(app.packetSource, false);
+    } catch (e) {
+      app.trace = null;
+      app.step = 0;
+      renderAll(true);
+      document.getElementById("package-ab-results").replaceChildren();
+      setHexStatus("Trace error: " + e.message, true);
+    }
+  }
+
+  let packageB = SHIM_PACKAGE;
+
+  function renderPackageAb(opts) {
+    if (!document.getElementById("package-ab").open || !app.trace) return;
+    const results = document.getElementById("package-ab-results");
+    const status = document.getElementById("package-ab-status");
+    results.replaceChildren();
+    function append(parent, tag, content) {
+      const node = document.createElement(tag);
+      node.textContent = content;
+      parent.append(node);
+      return node;
+    }
+    function column(label, state, trace) {
+      const panel = document.createElement("section");
+      append(panel, "h4", label);
+      if (state.cih_sha256) append(panel, "p", `CIH SHA-256 ${state.cih_sha256}`);
+      const rows = append(panel, "ul", "");
+      for (const step of trace.stages) {
+        const row = step.matched_row == null ? step.outcome : `[${step.matched_row}] · ${step.outcome}`;
+        const reason = step.undecidable ? ` · ${step.undecidable}` : "";
+        append(rows, "li", `${step.stage} ${row}${reason}`);
+      }
+      for (const key of ["p0", "p1", "p2"]) {
+        const parser = trace[key];
+        if (parser?.undecidable) append(panel, "p", `${key.toUpperCase()} · ${parser.undecidable.reason}`);
+        for (const issue of parser?.extraction_issues || []) append(panel, "p", issue);
+      }
+      results.append(panel);
+    }
+    status.textContent = "";
+    column("Stock Cancun", STATE, app.trace);
+    try {
+      loadParserState(packageB.state);
+      column(packageB.label, packageB.state, runWasmTrace(app.packetBytes, opts));
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      loadParserState(STATE);
+    }
+  }
+
+  function setHexStatus(msg, isErr) {
+    const el = document.getElementById("hex-status");
+    el.textContent = msg;
+    el.className = isErr ? "err" : "";
+    if (isErr) document.getElementById("hex-popover").classList.add("open");
+  }
+
+  function selectPreset(id) {
+    const p = PRESETS.find(x => x.id === id);
+    if (!p) return;
+    app.presetId = id;
+    app.packetBytes = p.bytes;
+    app.packetSource = p.desc;
+    document.getElementById("hex-input").value = bytesToHex(p.bytes, true);
+    setHexStatus(`${p.label} · ${p.bytes.length} bytes · ${p.desc}`, false);
+    for (const btn of document.querySelectorAll(".preset-btn")) {
+      btn.classList.toggle("active", btn.dataset.preset === id);
+    }
+    runTraceAndRender(true);
+  }
+
+  // -------------------------------------------------------------------------
+  // 5. Render: Graph SVG (pan/zoom, columnar layout from decompiler graph)
+  // -------------------------------------------------------------------------
+  function renderGraph(fitAfter) {
+    const svg = document.getElementById("graph-svg");
+    const trace = app.trace;
+    const stagesTrace = trace ? trace.stages : [];
+    const currentSt = stagesTrace[app.step] || null;
+
+    // Build lookup of traced stages & visited edges
+    const tracedByStage = new Map();
+    const visitedEdgeKeys = new Set();
+    let activeEdgeKey = null;
+    for (let i = 0; i < stagesTrace.length; i++) {
+      const st = stagesTrace[i];
+      tracedByStage.set(st.stage, { idx: i, st });
+      if (i > 0 && stagesTrace[i - 1].matched_row !== null && st.matched_row !== null) {
+        const key = `${stagesTrace[i - 1].stage}:${stagesTrace[i - 1].matched_row}->${st.stage}:${st.matched_row}`;
+        visitedEdgeKeys.add(key);
+        if (i === app.step) activeEdgeKey = key;
+      }
+    }
+
+    // Decide which stages & rules to display
+    const allStages = (GRAPH && GRAPH.stages) ? GRAPH.stages : [];
+    let visibleStages = allStages;
+    if (app.graphMode === "p1") {
+      visibleStages = allStages.filter(sp => sp.parser === 1);
+    }
+
+    const colW = 200;
+    const colGap = 54;
+    const nodeW = 176;
+    const nodeH = 54;
+    const nodeGap = 10;
+    const padX = 20;
+    const padTop = 50;
+
+    const nodePos = new Map(); // "P1.0:38" -> { x, y, cx, cy, rule, sp }
+    const colRects = [];
+    let maxColH = 240;
+
+    visibleStages.forEach((sp, colIdx) => {
+      const colX = padX + colIdx * (colW + colGap);
+      const trInfo = tracedByStage.get(sp.stage);
+      let rules = sp.rules.slice();
+      if (!app.showWildcards) {
+        rules = rules.filter(r => !r.wildcard || (trInfo && trInfo.st.matched_row === r.row));
+      }
+      if (app.graphMode === "focus") {
+        // Show matched row, other matching candidates, wildcard rows, and direct edge neighbors of traced rows
+        const keep = new Set();
+        if (trInfo) {
+          if (trInfo.st.matched_row !== null) keep.add(trInfo.st.matched_row);
+          for (const c of trInfo.st.candidate_rows || []) keep.add(c);
+          for (const w of trInfo.st.wildcard_rows || []) if (app.showWildcards) keep.add(w);
+        }
+        // Also keep rules connected by a static edge from the previous traced row
+        if (colIdx > 0) {
+          const prevSp = visibleStages[colIdx - 1];
+          const prevTr = tracedByStage.get(prevSp.stage);
+          if (prevTr && prevTr.st.matched_row !== null) {
+            for (const e of prevSp.edges) {
+              if (e[0] === prevTr.st.matched_row && e[1] === sp.stage) {
+                keep.add(e[2]);
+                if (keep.size >= 8) break;
+              }
+            }
+          }
+        }
+        if (keep.size === 0) {
+          // Untraced stage after early stop: show top 5 rules + wildcard so structure stays visible
+          rules.slice(0, 4).forEach(r => keep.add(r.row));
+          rules.filter(r => r.wildcard).forEach(r => keep.add(r.row));
+        }
+        rules = rules.filter(r => keep.has(r.row));
+      }
+
+      const colH = Math.max(120, padTop + rules.length * (nodeH + nodeGap) + 12);
+      if (colH > maxColH) maxColH = colH;
+      colRects.push({
+        sp, colX, colH, totalRules: sp.rules.length, shownRules: rules.length,
+        isActive: currentSt && currentSt.stage === sp.stage,
+        isAssumed: !!(trace && trace.p2_assumed_entry && currentSt && currentSt.parser === 2 && currentSt.stage === sp.stage),
+      });
+
+      rules.forEach((rule, rIdx) => {
+        const nx = colX + (colW - nodeW) / 2;
+        const ny = padTop + rIdx * (nodeH + nodeGap);
+        nodePos.set(`${sp.stage}:${rule.row}`, {
+          x: nx, y: ny, w: nodeW, h: nodeH,
+          rule, sp,
+        });
+      });
+    });
+
+    const totalW = padX * 2 + visibleStages.length * colW + Math.max(0, visibleStages.length - 1) * colGap;
+    const totalH = maxColH + 24;
+    app.graphBounds = { w: totalW, h: totalH };
+
+    // Build SVG markup
+    const parts = [];
+    parts.push(`<defs>
+      <marker id="arr-bg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+        <path d="M0,1 L9,5 L0,9 z" fill="#b8c4d4"/>
+      </marker>
+      <marker id="arr-vis" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+        <path d="M0,1 L9,5 L0,9 z" fill="#0b7285"/>
+      </marker>
+      <marker id="arr-act" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+        <path d="M0,1 L9,5 L0,9 z" fill="#075969"/>
+      </marker>
+    </defs>`);
+
+    // Stage column frames
+    for (const c of colRects) {
+      parts.push(`<g>
+        <rect class="stage-col-bg${c.isActive ? " active-stage" : ""}${c.isAssumed ? " assumed-stage" : ""}" x="${c.colX}" y="10" width="${colW}" height="${maxColH}" rx="8"/>
+        <text class="stage-col-title" x="${c.colX + 10}" y="27">${escHtml(c.sp.stage)}</text>
+        <text class="stage-col-sub" x="${c.colX + colW - 10}" y="27" text-anchor="end">${c.sp.width} · ${c.shownRules}/${c.totalRules}</text>
+      </g>`);
+    }
+
+    // Background static edges (capped in dense all-stage view so SVG stays crisp and fast)
+    const bgEdges = [];
+    const fgEdges = [];
+    for (const sp of visibleStages) {
+      for (const e of sp.edges) {
+        const srcKey = `${sp.stage}:${e[0]}`;
+        const dstKey = `${e[1]}:${e[2]}`;
+        const s = nodePos.get(srcKey);
+        const d = nodePos.get(dstKey);
+        if (!s || !d) continue;
+        const edgeKey = `${srcKey}->${dstKey}`;
+        const isVisited = visitedEdgeKeys.has(edgeKey);
+        const isActive = edgeKey === activeEdgeKey;
+        const x1 = s.x + s.w;
+        const y1 = s.y + s.h / 2;
+        const x2 = d.x;
+        const y2 = d.y + d.h / 2;
+        const dx = Math.max(26, (x2 - x1) * 0.48);
+        const pathD = `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
+        if (isVisited || isActive) {
+          fgEdges.push(`<path class="g-edge visited${isActive ? " active-edge" : ""}" d="${pathD}" marker-end="url(#${isActive ? "arr-act" : "arr-vis"})"/>`);
+        } else if (app.graphMode === "focus" || bgEdges.length < 450) {
+          bgEdges.push(`<path class="g-edge" d="${pathD}" marker-end="url(#arr-bg)"/>`);
+        }
+      }
+    }
+    // Also draw traced transition even if edge was wildcard/unlisted
+    for (let i = 1; i < stagesTrace.length; i++) {
+      const prev = stagesTrace[i - 1];
+      const cur = stagesTrace[i];
+      if (prev.matched_row === null || cur.matched_row === null) continue;
+      const edgeKey = `${prev.stage}:${prev.matched_row}->${cur.stage}:${cur.matched_row}`;
+      if (fgEdges.some(x => x.includes(edgeKey))) continue;
+      const s = nodePos.get(`${prev.stage}:${prev.matched_row}`);
+      const d = nodePos.get(`${cur.stage}:${cur.matched_row}`);
+      if (!s || !d) continue;
+      const x1 = s.x + s.w, y1 = s.y + s.h / 2, x2 = d.x, y2 = d.y + d.h / 2;
+      const dx = Math.max(26, (x2 - x1) * 0.48);
+      const isActive = i === app.step;
+      fgEdges.push(`<path class="g-edge visited${isActive ? " active-edge" : ""}" d="M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}" marker-end="url(#${isActive ? "arr-act" : "arr-vis"})"/>`);
+    }
+
+    parts.push(`<g class="edges-bg">${bgEdges.join("")}</g>`);
+    parts.push(`<g class="edges-fg">${fgEdges.join("")}</g>`);
+
+    // Nodes
+    const nodeEls = [];
+    for (const [, n] of nodePos) {
+      const r = n.rule;
+      const trInfo = tracedByStage.get(n.sp.stage);
+      const isMatched = trInfo && trInfo.st.matched_row === r.row;
+      const isCurrent = isMatched && trInfo.idx === app.step;
+      // Multi-hit stage: the lowest index wins (model policy); the other matching rows are shown as "also matched".
+      const isAmbigCand = !isMatched && trInfo && (trInfo.st.candidate_rows || []).length > 1 && trInfo.st.candidate_rows.includes(r.row);
+      const isUndecStop = isMatched && trInfo.st.undecidable !== null;
+      const isAssumed = !!(trace && trace.p2_assumed_entry && trInfo && trInfo.st.parser === 2);
+      const classes = ["g-node"];
+      if (r.wildcard) classes.push("wildcard");
+      if (isCurrent) classes.push("current");
+      else if (isMatched) classes.push("visited");
+      if (isAmbigCand) classes.push("ambiguous");
+      if (isUndecStop) classes.push("undecidable");
+      if (isAssumed) classes.push("assumed");
+      if (stagesTrace.length > 0 && !isMatched && !isAmbigCand && app.graphMode !== "focus") classes.push("dim");
+
+      const keyText = r.wildcard ? "WILDCARD (mask=0)" : (r.keys.slice(0, 2).join(" ") || "match");
+      const truncKey = keyText.length > 26 ? keyText.slice(0, 25) + "…" : keyText;
+      const contStr = r.containers.length ? `C${r.containers.slice(0, 4).join(",C")}${r.containers.length > 4 ? "…" : ""}` : (r.shift ? `+${r.shift}B${r.var_shift ? "+var" : ""}` : "no shift");
+      const badge = isAmbigCand ? "AMBIG" : (isUndecStop ? "STOP" : (isMatched ? (isAssumed ? "ASSUMED" : (r.wildcard ? "WC" : "HIT")) : ""));
+      const tooltip = `${n.sp.stage}[${r.row}] · ${r.tcam_origin}\nKeys: ${r.wildcard ? "WILDCARD" : r.keys.join(", ")}\nShift: +${r.shift}B${r.var_shift ? " +var" : ""} · act_ok=${r.act_ok}`;
+
+      nodeEls.push(`<g class="${classes.join(" ")}" data-stage="${escHtml(n.sp.stage)}" data-row="${r.row}">
+        <title>${escHtml(tooltip)}</title>
+        <rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}"/>
+        <text class="n-title" x="${n.x + 8}" y="${n.y + 16}">${escHtml(n.sp.stage)}[${r.row}]</text>
+        ${badge ? `<text class="n-meta" x="${n.x + n.w - 8}" y="${n.y + 16}" text-anchor="end">${badge}</text>` : ""}
+        <text class="n-key" x="${n.x + 8}" y="${n.y + 32}">${escHtml(truncKey)}</text>
+        <text class="n-meta" x="${n.x + 8}" y="${n.y + 46}">${escHtml(contStr)}</text>
+        <text class="n-key" x="${n.x + n.w - 8}" y="${n.y + 46}" text-anchor="end">${escHtml(r.tcam_origin)}</text>
+      </g>`);
+    }
+    parts.push(`<g class="nodes">${nodeEls.join("")}</g>`);
+    svg.innerHTML = parts.join("");
+
+    // Click handler on nodes
+    svg.querySelectorAll(".g-node").forEach(el => {
+      el.addEventListener("click", () => {
+        const stName = el.getAttribute("data-stage");
+        const rowNum = parseInt(el.getAttribute("data-row"), 10);
+        const trInfo = tracedByStage.get(stName);
+        // Only the winning row jumps to its trace step; other candidates
+        // (AMBIG: also matched, lost to the lowest-index rule) show their own rule.
+        if (trInfo && trInfo.st.matched_row === rowNum) {
+          app.selectedStaticRule = null;
+          setStep(trInfo.idx);
+        } else {
+          app.selectedStaticRule = { stage: stName, row: rowNum };
+          renderRightPane();
+        }
+      });
+    });
+
+    if (fitAfter) fitGraphView();
+    else applyViewBox();
+  }
+
+  function applyViewBox() {
+    const svg = document.getElementById("graph-svg");
+    const vb = app.viewBox;
+    svg.setAttribute("viewBox", `${vb.x.toFixed(1)} ${vb.y.toFixed(1)} ${vb.w.toFixed(1)} ${vb.h.toFixed(1)}`);
+  }
+
+  function fitGraphView() {
+    const vp = document.getElementById("graph-viewport");
+    const rect = vp.getBoundingClientRect();
+    const aspect = (rect.width > 10 && rect.height > 10) ? (rect.width / rect.height) : 2.4;
+    let w = app.graphBounds.w;
+    let h = app.graphBounds.h;
+    if (w / h < aspect) {
+      w = h * aspect;
+    } else {
+      h = w / aspect;
+    }
+    app.viewBox = {
+      x: (app.graphBounds.w - w) / 2,
+      y: (app.graphBounds.h - h) / 2,
+      w,
+      h,
+    };
+    applyViewBox();
+  }
+
+  function zoomGraph(factor, cxFrac, cyFrac) {
+    const fx = cxFrac === undefined ? 0.5 : cxFrac;
+    const fy = cyFrac === undefined ? 0.5 : cyFrac;
+    const vb = app.viewBox;
+    const nw = Math.max(180, Math.min(app.graphBounds.w * 4, vb.w * factor));
+    const nh = Math.max(100, Math.min(app.graphBounds.h * 4, vb.h * factor));
+    vb.x += (vb.w - nw) * fx;
+    vb.y += (vb.h - nh) * fy;
+    vb.w = nw;
+    vb.h = nh;
+    applyViewBox();
+  }
+
+  // -------------------------------------------------------------------------
+  // 6. Render: Stepper, Undecidable Banner, Packet Byte Grid, Inspector Cards
+  // -------------------------------------------------------------------------
+  function renderStepper() {
+    const trace = app.trace;
+    const stages = trace ? trace.stages : [];
+    const slider = document.getElementById("step-slider");
+    slider.min = "0";
+    slider.max = String(Math.max(0, stages.length - 1));
+    slider.value = String(app.step);
+    slider.disabled = stages.length <= 1;
+
+    document.getElementById("step-label").textContent = stages.length
+      ? `Step ${app.step + 1} / ${stages.length}`
+      : "No stages";
+    document.getElementById("btn-prev").disabled = app.step <= 0;
+    document.getElementById("btn-next").disabled = app.step >= stages.length - 1;
+    document.getElementById("btn-reset").disabled = stages.length === 0;
+    document.getElementById("btn-play").disabled = stages.length <= 1;
+
+    const chips = document.getElementById("timeline-chips");
+    chips.innerHTML = "";
+    stages.forEach((st, idx) => {
+      if (idx > 0) {
+        const arr = document.createElement("span");
+        arr.className = "chip-arrow";
+        arr.textContent = "→";
+        chips.appendChild(arr);
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "step-chip";
+      if (idx === app.step) btn.classList.add("active");
+      if (st.undecidable) btn.classList.add("err");
+      if (st.parser === 2 && trace.p2_assumed_entry) btn.classList.add("assumed");
+      const rowTxt = st.matched_row !== null ? `[${st.matched_row}]` : `[${st.outcome}]`;
+      const mark = st.undecidable ? " !" : (st.outcome === "wildcard" ? " *" : "");
+      btn.textContent = `${st.stage}${rowTxt}${mark}`;
+      btn.addEventListener("click", () => { app.selectedStaticRule = null; setStep(idx); });
+      chips.appendChild(btn);
+    });
+
+    // Attribute each stop to its own parser. Entry handoffs and the P2
+    // continuation policy are shown separately rather than promoted to facts.
+    const banner = document.getElementById("undecidable-banner");
+    const st = stages[app.step] || null;
+    const parserTrace = parserTraceAt(trace, app.step);
+    const undecSt = (st && st.undecidable)
+      ? st
+      : (parserTrace && parserTrace.undecidable
+        ? parserTrace.stages.find(x => x.stage_index === parserTrace.undecidable.stage) || null
+        : null);
+    const reason = (st && st.undecidable)
+      ? st.undecidable
+      : (parserTrace && parserTrace.undecidable ? parserTrace.undecidable.reason : null);
+    const reasonStage = (st && st.undecidable)
+      ? st.stage
+      : (parserTrace && parserTrace.undecidable ? `P${parserTrace.parser}.${parserTrace.undecidable.stage}` : "");
+    const sections = [];
+    if (reason) {
+      const detail = UNDECIDABLE_EXPLANATIONS[reason] || "Model stopped at a named undecidable boundary and refuses to guess.";
+      let extra = "";
+      if (undecSt && undecSt.byte_gate && reason === "ACTION_IF_BYTES_ENOUGH") {
+        extra = ` Action ${undecSt.byte_gate.action_if_enough} = ${byteGateFlags(undecSt.byte_gate.action_if_enough)}.`;
+      }
+      sections.push(`<div><strong>UNDECIDABLE · IP_PARSER${reasonStage.slice(1)}.${escHtml(reason)}</strong> — ${escHtml(detail + extra)}</div>`);
+    }
+    if (trace && app.step >= stages.length - 1) {
+      for (const issue of (trace.handoff_issues || []).filter(x => x.startsWith("IP_PARSER1_ENTRY.") || x.startsWith("IP_PARSER2_ENTRY."))) {
+        sections.push(`<div><strong>NAMED HANDOFF STOP · ${escHtml(issue)}</strong> — The producer of this entry state is not modelled; the visualizer does not guess it.</div>`);
+      }
+    }
+    if (trace && trace.p2_assumed_entry) {
+      const e = trace.p2_assumed_entry;
+      sections.push(`<div><strong>ASSUMED (MODEL POLICY) · IP_PARSER2_ENTRY.PAYLOAD_METADATA</strong> — P2.0 uses P1's END_THIS_HME continuation (offset ${e.offset}, context ${hex(e.context, 4)}, HDR_TYPE ${hex(e.header_type, 4)}). Zone-1 flow selection and tunnel adaptation are not modelled. A captured hardware or guest P2 entry that differs from this continuation would falsify the policy.</div>`);
+    }
+    banner.className = sections.length ? `visible${reason ? "" : " warn"}` : "";
+    banner.innerHTML = sections.join("");
+
+  }
+
+  function renderPacketHex() {
+    const table = document.getElementById("hex-table");
+    const bytes = app.packetBytes;
+    const st = app.trace && app.trace.stages[app.step] ? app.trace.stages[app.step] : null;
+    const cursor = st ? st.input.offset : 0;
+    // Match flex_parser::select_with_trace geometry: P0 has no valid-bytes vector.
+    const winBytes = st?.width === "narrow" ? (st.parser === 0 ? 7 : 6)
+      : st?.width === "wide" ? (st.parser === 0 ? 19 : 17) : 0;
+    const winEnd = st ? Math.min(bytes.length, cursor + winBytes) : 0;
+    const nhoStart = (st && st.advance && st.advance.context_update_mask !== 0)
+      ? (cursor + st.advance.next_hdr_type_offset)
+      : -1;
+    const hl = app.hoverRange;
+
+    const rows = [];
+    for (let off = 0; off < bytes.length; off += 16) {
+      let hexCells = "";
+      let ascii = "";
+      for (let j = 0; j < 16; j++) {
+        const idx = off + j;
+        if (idx < bytes.length) {
+          const b = bytes[idx];
+          const cls = ["hb"];
+          if (st) {
+            if (idx < cursor) cls.push("past");
+            else if (idx === cursor) cls.push("cursor");
+            else if (idx < winEnd) cls.push("window");
+            if (nhoStart >= 0 && (idx === nhoStart || idx === nhoStart + 1)) cls.push("nho");
+          }
+          if (hl && idx >= hl.start && idx < hl.end) cls.push("extract-hl");
+          const title = `pkt[${idx}] = 0x${b.toString(16).padStart(2, "0")}` +
+            (st && idx >= cursor ? ` (window+${idx - cursor})` : "");
+          hexCells += `<span class="${cls.join(" ")}" data-idx="${idx}" title="${title}">${b.toString(16).padStart(2, "0")}</span>`;
+          if (j === 7) hexCells += " ";
+          ascii += (b >= 32 && b < 127) ? String.fromCharCode(b) : ".";
+        } else {
+          hexCells += `<span class="hb">&nbsp;&nbsp;</span>`;
+          if (j === 7) hexCells += " ";
+          ascii += " ";
+        }
+      }
+      rows.push(`<tr><td class="hex-off">${off.toString(16).padStart(4, "0")}</td><td>${hexCells}</td><td class="hex-ascii">${escHtml(ascii)}</td></tr>`);
+    }
+    table.innerHTML = rows.join("");
+  }
+
+  function renderCitationItem(label, addr) {
+    const c = citeAddr(addr);
+    if (!c) return "";
+    const rowPart = c.row_index !== null ? `[${c.row_index}]` : "";
+    return `<li class="cite-item">
+      <div class="cite-top"><span>${escHtml(label)}: ${escHtml(c.table)}${rowPart}</span><span>${escHtml(c.address)}</span></div>
+      <div class="cite-sub"><span class="cite-origin">${escHtml(c.origin)}</span></div>
+    </li>`;
+  }
+
+  // Status of a row relative to the trace at its stage.
+  function ruleStatus(r, tr) {
+    if (!tr) return { cls: "wildcard", text: "NOT REACHED", color: "#9aa7b4", note: "The trace did not reach this stage." };
+    if (tr.matched_row === r.row) return r.wildcard
+      ? { cls: "matched", text: "MATCHED (WILDCARD)", color: "var(--ok)", note: "No other row matched; the wildcard row was taken." }
+      : { cls: "matched", text: "MATCHED", color: "var(--ok)", note: "" };
+    if ((tr.candidate_rows || []).includes(r.row)) return { cls: "ambiguous", text: "ALSO MATCHED", color: "var(--warn)",
+      note: `Also matched the traced key; lost to row ${tr.matched_row} by the lowest-index rule (model policy).` };
+    return { cls: "miss", text: "NOT MATCHED", color: "var(--err)", note: "Did not match the traced key at this stage." };
+  }
+
+  // Compare a row's decoded keys with the traced key at its stage, nibble by
+  // nibble. For each field: the row's value line and the packet's line, with
+  // cared-for nibbles that differ in red, don't-care nibbles faded.
+  function packetFieldHex(name, digits, tr) {
+    if (!tr) return null;
+    const pad = (n) => n.toString(16).padStart(digits, "0");
+    if (name === "IN_CONTEXT_ID") return pad(tr.input.context);
+    if (name === "HDR_TYPE") return pad(tr.input.header_type);
+    if (name === "CTRL_ID") return tr.input.control === null ? "?".repeat(digits) : pad(tr.input.control);
+    if (name === "PKT_DATA") {
+      const bytes = app.packetBytes || [];
+      let out = "";
+      for (let i = 0; i < digits / 2; i++) {
+        const b = bytes[tr.input.offset + i];
+        out += b === undefined ? "??" : b.toString(16).padStart(2, "0");
+      }
+      return out;
+    }
+    return null; // e.g. VALID_BYTES_CHECK_VECTOR: thresholds are not in the trace
+  }
+
+  // Known names for exact key values, taken from the decompiler's own key
+  // annotations (e.g. "HDR_TYPE=0x0800(IPv4)"), so names never come from the page.
+  let KEY_VALUE_NAMES = null;
+  function keyValueName(field, value) {
+    if (!KEY_VALUE_NAMES) {
+      KEY_VALUE_NAMES = new Map();
+      for (const sp of STAGE_BY_NAME.values()) for (const r of sp.rules || []) for (const k of r.keys || []) {
+        const m = /^([A-Z_]+)=0x([0-9a-fA-F]+)\(([^)]*)\)/.exec(k);
+        if (m) KEY_VALUE_NAMES.set(`${m[1]}:${parseInt(m[2], 16)}`, m[3]);
+      }
+    }
+    return KEY_VALUE_NAMES.get(`${field}:${value}`) || null;
+  }
+
+  function renderKeyDiff(keys, tr) {
+    const mono = "font-family:var(--mono,monospace)";
+    return keys.map(k => {
+      const m = /^([A-Z_]+)=0x([0-9a-fA-F]+)(?:\(([^)]*)\))?(?:\/0x([0-9a-fA-F]+))?(.*)$/.exec(k);
+      if (!m) return `<div>${escHtml(k)}</div>`;
+      const [, name, valHex0, enumName, maskHex0, rest] = m;
+      const digits = Math.max(valHex0.length, maskHex0 ? maskHex0.length : 0);
+      const valHex = valHex0.toLowerCase().padStart(digits, "0");
+      const maskHex = maskHex0 ? maskHex0.toLowerCase().padStart(digits, "0") : "f".repeat(digits);
+      const pktHex = packetFieldHex(name, digits, tr);
+      let rowLine = "", pktLine = "", bad = 0, unknown = 0;
+      for (let i = 0; i < digits; i++) {
+        const mk = parseInt(maskHex[i], 16), v = parseInt(valHex[i], 16);
+        const pc = pktHex ? pktHex[i] : null;
+        const known = pc !== null && pc !== "?";
+        const diff = known && ((parseInt(pc, 16) ^ v) & mk) !== 0;
+        if (diff) bad++;
+        if (mk && pc === "?") unknown++;
+        const style = mk === 0 ? "opacity:.35" : (diff ? "background:var(--err-soft);color:var(--err);font-weight:700" : "");
+        rowLine += `<span style="${style}">${valHex[i]}</span>`;
+        if (pktHex) pktLine += `<span style="${style}">${escHtml(pc)}</span>`;
+      }
+      const tag = (t) => t ? ` <span style="color:var(--accent,#0b6e7a)">(${escHtml(t)})</span>` : "";
+      const label = (maskHex0 ? `0x${rowLine} / 0x${maskHex}` : `0x${rowLine}`) + tag(enumName);
+      const pktName = pktHex && !pktHex.includes("?") ? keyValueName(name, parseInt(pktHex, 16)) : null;
+      let verdict, color;
+      if (!pktHex) { verdict = "not compared"; color = "var(--muted)"; }
+      else if (bad) { verdict = `MISMATCH (${bad} nibble${bad > 1 ? "s" : ""})`; color = "var(--err)"; }
+      else if (unknown) { verdict = "unknown input"; color = "var(--warn)"; }
+      else { verdict = "match"; color = "var(--ok)"; }
+      return `<div style="margin:3px 0;${mono}">
+          <div><strong style="color:${color}">${escHtml(name)}</strong>
+            <span style="font-size:10.5px;color:${color}">· ${verdict}</span>${rest ? escHtml(rest) : ""}</div>
+          <div style="word-break:break-all">row ${label}</div>
+          ${pktHex ? `<div style="word-break:break-all">pkt 0x${pktLine}${tag(pktName)}</div>` : ""}
+        </div>`;
+    }).join("");
+  }
+
+  function renderRuleCard(selRule, curSt, trace) {
+    const title = document.getElementById("stage-card-title");
+    const badge = document.getElementById("stage-outcome-badge");
+    const body = document.getElementById("stage-details-body");
+    const stages = trace ? trace.stages : [];
+    // Which stage and row to show.
+    let sp, r, tr;
+    if (selRule) {
+      sp = selRule.sp; r = selRule.r;
+      tr = stages.find(x => x.stage === sp.stage) || null;
+    } else {
+      tr = curSt;
+      sp = tr ? STAGE_BY_NAME.get(tr.stage) : null;
+      r = sp && tr.matched_row !== null ? sp.rules.find(x => x.row === tr.matched_row) : null;
+    }
+    if (!tr && !r) {
+      const parserTrace = parserTraceAt(trace, app.step);
+      title.textContent = "Stage Match";
+      badge.className = "badge undecidable";
+      badge.textContent = parserTrace && parserTrace.undecidable ? parserTrace.undecidable.reason : "NONE";
+      body.innerHTML = `<div class="empty-note">No stages executed${parserTrace && parserTrace.undecidable ? ` (${escHtml(parserTrace.undecidable.reason)})` : ""}.</div>`;
+      body.style.borderLeft = "";
+      return;
+    }
+    const stageName = sp ? sp.stage : tr.stage;
+    const status = r ? ruleStatus(r, tr)
+      : { cls: tr && tr.undecidable ? "undecidable" : "miss", text: tr ? (tr.undecidable ? "UNDECIDABLE" : tr.outcome) : "NONE", color: "var(--err)",
+          note: tr && tr.undecidable ? `Undecidable: ${tr.undecidable}` : "No row matched at this stage." };
+    title.textContent = `${stageName}[${r ? r.row : "—"}] · Rule & Match`;
+    badge.className = `badge ${status.cls}`;
+    badge.textContent = status.text;
+    const dash = "—";
+    const rk = (k, v) => `<div class="kv"><span class="k">${k}</span><span class="v">${v}</span></div>`;
+    // Rule section: identical for every row.
+    const ruleKv = [
+      rk("Stage / width", r ? `${escHtml(stageName)} (${escHtml(sp.width)})` : escHtml(stageName)),
+      rk("Row", r ? r.row : dash),
+      rk("Next ctx / mask", r ? `${hex(r.ctx_out, 4)} / ${hex(r.ctx_mask, 4)}` : dash),
+      rk("Shift", r ? `+${r.shift} B${r.var_shift ? " + var" : ""}` : dash),
+      rk("Valid bytes", r ? `${r.needed} B` : dash),
+      rk("Act ok / short", r ? `${r.act_ok} / ${r.act_short}` : dash),
+    ].join("");
+    const keys = r ? (r.wildcard ? "WILDCARD (mask = 0)" : renderKeyDiff(r.keys, tr)) : dash;
+    // Trace section: the packet-side key at this stage, same places for every row.
+    const ctrlText = tr ? (tr.input.control === null ? "None (unknown)" : `${tr.input.control} (${hex(tr.input.control, 2)})`) : dash;
+    const traceKv = [
+      rk("Byte cursor", tr ? `offset ${tr.input.offset} (${tr.window_len} B left)` : dash),
+      rk("CTRL_ID", escHtml(ctrlText)),
+      rk("Context in", tr ? hex(tr.input.context, 4) : dash),
+      rk("HDR_TYPE in", tr ? hex(tr.input.header_type, 4) + (keyValueName("HDR_TYPE", tr.input.header_type) ? ` (${escHtml(keyValueName("HDR_TYPE", tr.input.header_type))})` : "") : dash),
+      rk("Matched row", tr && tr.matched_row !== null ? tr.matched_row : dash),
+      rk("Candidates", tr ? escHtml(tr.candidate_rows.length ? `[${tr.candidate_rows.join(", ")}]` : "none") : dash),
+    ].join("");
+    // Citations: the row's own TCAM/DATA; stage tables when the stage was traced.
+    const cites = [
+      renderCitationItem("TCAM", r ? r.tcam_addr : (tr ? tr.tcam_address : null)),
+      renderCitationItem("DATA", r ? r.data_addr : (tr ? tr.data_address : null)),
+      tr && tr.byte_gate ? renderCitationItem("BYTE_CHECK", tr.byte_gate.check_table_address) : "",
+      tr && tr.matched_row === (r && r.row) ? renderCitationItem("HFE_POLICY", tr.hfe_policy_address) : "",
+    ].filter(Boolean).join("");
+    const back = selRule ? `<div style="margin-top:8px"><button class="btn" id="btn-back-to-trace" type="button">← Back to traced step</button></div>` : "";
+    body.style.borderLeft = `4px solid ${status.color}`;
+    body.style.paddingLeft = "8px";
+    body.innerHTML = `
+      <div class="empty-note" style="margin-bottom:6px;min-height:1.2em">${escHtml(status.note)}</div>
+      <div style="font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em">Rule</div>
+      <div class="kv-grid">${ruleKv}</div>
+      <div style="margin-top:6px;font-size:11.5px"><strong>Keys: row value/mask vs traced packet</strong> <span style="color:var(--muted)">(red = cared-for nibble differs, faded = don't care)</span>
+        <div style="word-break:break-all">${keys}</div></div>
+      <div style="margin-top:8px;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em">Traced key at this stage</div>
+      <div class="kv-grid">${traceKv}</div>
+      ${cites ? `<ul class="cite-list">${cites}</ul>` : ""}
+      ${back}`;
+    if (tr && tr.parser === 2 && trace.p2_assumed_entry) {
+      body.innerHTML += `<div class="assumed-note"><strong>Assumed entry (model policy).</strong> This P2 path is conditional on P1's continuation being the effective P2 payload metadata; it is not an observed Zone-1/tunnel-adaptation handoff.</div>`;
+    }
+    const b = document.getElementById("btn-back-to-trace");
+    if (b) b.addEventListener("click", () => { app.selectedStaticRule = null; renderRightPane(); });
+  }
+
+  function renderRightPane() {
+    const trace = app.trace;
+    const st = (trace && trace.stages[app.step]) ? trace.stages[app.step] : null;
+
+    // Card 1: one layout for every row, whether it is the traced winner or a
+    // row the user clicked. Same fields in the same places; status is shown
+    // by colour (badge and left border), not by a different layout.
+    let selRule = null;
+    if (app.selectedStaticRule) {
+      const sp = STAGE_BY_NAME.get(app.selectedStaticRule.stage);
+      const r = sp && sp.rules.find(x => x.row === app.selectedStaticRule.row);
+      if (r) selRule = { sp, r };
+    }
+    renderRuleCard(selRule, st, trace);
+    if (selRule) return;
+
+    // Card 2: Byte Gate & Advance
+    const gateBadge = document.getElementById("gate-badge");
+    const gateBody = document.getElementById("gate-details-body");
+    if (!st || !st.byte_gate) {
+      gateBadge.className = "badge wildcard";
+      gateBadge.textContent = "NOT REACHED";
+      gateBody.innerHTML = `<div class="empty-note">Stage stopped before byte gate${st && st.undecidable ? ` (${escHtml(st.undecidable)})` : ""}.</div>`;
+    } else {
+      const bg = st.byte_gate;
+      gateBadge.className = bg.enough ? "badge matched" : "badge undecidable";
+      gateBadge.textContent = bg.enough ? "BYTES ENOUGH" : "BYTES SHORT";
+      const adv = st.advance;
+      let advHtml = "";
+      if (adv) {
+        advHtml = `
+          <div style="margin-top:8px;padding-top:6px;border-top:1px solid #eef2f6">
+            <div class="kv-grid">
+              <div class="kv"><span class="k">Context in → out</span><span class="v">${hex(adv.context_in, 4)} → ${hex(adv.context_out, 4)}</span></div>
+              <div class="kv"><span class="k">Update mask</span><span class="v">${hex(adv.context_update_mask, 4)}</span></div>
+              <div class="kv"><span class="k">Shift (base+var)</span><span class="v">${adv.base_shift_bytes}+${adv.var_shift_bytes} = +${adv.total_shift_bytes} B</span></div>
+              <div class="kv"><span class="k">Next offset</span><span class="v">${adv.next_offset}</span></div>
+              <div class="kv"><span class="k">NHO (window+)</span><span class="v">+${adv.next_hdr_type_offset} B</span></div>
+              <div class="kv"><span class="k">Next HDR_TYPE</span><span class="v">${adv.next_hdr_type !== null ? hex(adv.next_hdr_type, 4) : "(carried)"}</span></div>
+            </div>
+          </div>`;
+      } else {
+        advHtml = `<div style="margin-top:8px;padding-top:6px;border-top:1px solid #eef2f6" class="empty-note">No stage advance (${st.undecidable ? escHtml(st.undecidable) : "terminal stage / halt"}).</div>`;
+      }
+      gateBody.innerHTML = `
+        <div class="kv-grid">
+          <div class="kv"><span class="k">Available / Needed</span><span class="v">${bg.window_bytes_available} B / ${bg.valid_bytes_needed} B</span></div>
+          <div class="kv"><span class="k">Taken action</span><span class="v">${bg.taken_action} (${escHtml(byteGateFlags(bg.taken_action))})</span></div>
+          <div class="kv"><span class="k">If enough</span><span class="v">${bg.action_if_enough} (${escHtml(byteGateFlags(bg.action_if_enough))})</span></div>
+          <div class="kv"><span class="k">If not enough</span><span class="v">${bg.action_if_not_enough} (${escHtml(byteGateFlags(bg.action_if_not_enough))})</span></div>
+        </div>${advHtml}`;
+    }
+
+    // Card 3: Stage HFE Extractions
+    const extBody = document.getElementById("extractions-body");
+    const extCount = document.getElementById("ext-count");
+    if (!st || !st.extractions.length) {
+      extCount.textContent = "0";
+      const unw = st && st.hfe_policy_address && !ROW_BY_ADDR.has(st.hfe_policy_address >>> 0);
+      extBody.innerHTML = unw
+        ? `<div class="note-box">HFE_POLICY at <span class="mono">${hex(st.hfe_policy_address, 8)}</span> is unwritten by CIH — conservatively taints all containers with <strong>HFE_POLICY_UNWRITTEN</strong>.</div>`
+        : `<div class="empty-note">No HFE extractions executed on this stage.</div>`;
+    } else {
+      extCount.textContent = `${st.extractions.length} slot${st.extractions.length === 1 ? "" : "s"}`;
+      const rows = st.extractions.map((ex, i) => {
+        const byteLen = Math.max(1, Math.ceil(ex.bit_width / 8));
+        const rangeTxt = ex.bit_offset || (ex.bit_width % 8 !== 0)
+          ? `pkt[${ex.packet_byte_offset}] b[${ex.bit_offset}..${ex.bit_offset + ex.bit_width})`
+          : `pkt[${ex.packet_byte_offset}..${ex.packet_byte_offset + byteLen}) (${ex.bit_width}b)`;
+        const valHtml = formatContainerVal(ex.value);
+        const hfeCite = citeAddr(ex.hfe_address);
+        const profCite = ex.profile_address !== null ? citeAddr(ex.profile_address) : null;
+        const citeTxt = profCite
+          ? `${hfeCite.origin} · ${profCite.table}[${profCite.row_index}] (${profCite.origin})`
+          : `${hfeCite ? hfeCite.origin : hex(ex.hfe_address, 8)}`;
+        return `<tr class="hl-row" data-ex-idx="${i}">
+          <td>s${ex.slot}→<strong>C${ex.dest_container}</strong></td>
+          <td>${escHtml(rangeTxt)}</td>
+          <td>${valHtml}</td>
+          <td style="color:var(--muted)">${escHtml(citeTxt)}</td>
+        </tr>`;
+      }).join("");
+      extBody.innerHTML = `<table class="data-table">
+        <thead><tr><th>Dest</th><th>Bit range</th><th>Value</th><th>Citation</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>`;
+      extBody.querySelectorAll("tr.hl-row").forEach(tr => {
+        const ex = st.extractions[parseInt(tr.dataset.exIdx, 10)];
+        const byteLen = Math.max(1, Math.ceil(ex.bit_width / 8));
+        tr.addEventListener("mouseenter", () => {
+          if (ex.src_byte_offset < 128 && ex.bit_width > 0) {
+            app.hoverRange = { start: ex.packet_byte_offset, end: ex.packet_byte_offset + byteLen };
+            renderPacketHex();
+          }
+        });
+        tr.addEventListener("mouseleave", () => {
+          app.hoverRange = null;
+          renderPacketHex();
+        });
+      });
+    }
+
+    // Card 4: Containers
+    renderContainersCard();
+  }
+
+  function formatContainerVal(v) {
+    if (!v) return "—";
+    if (v.kind === "bytes") return `<span class="val-bytes">0x${escHtml(v.hex)}</span>`;
+    if (v.kind === "bits") return `<span class="val-bits">${v.value} (${hex(v.value, 1)})</span>`;
+    return `<span class="val-undec">${escHtml(v.reason)}</span>`;
+  }
+
+  function renderContainersCard() {
+    const body = document.getElementById("containers-body");
+    const fullTrace = app.trace;
+    const trace = parserTraceAt(fullTrace, app.step);
+    const title = document.querySelector("#card-containers h3");
+    title.textContent = trace ? `Containers · P${trace.parser}` : "Containers";
+    if (!trace) {
+      body.innerHTML = `<div class="empty-note">No parser trace available.</div>`;
+      return;
+    }
+    const globalStage = fullTrace.stages[app.step];
+    const parserStep = Math.max(0, trace.stages.indexOf(globalStage));
+
+    if (app.contMode === "final") {
+      const hasUnwritten = (trace.extraction_issues || []).some(s => s.endsWith(".UNWRITTEN"));
+      const note = hasUnwritten
+        ? `<div class="note-box">An unwritten HFE_POLICY row was encountered (${escHtml(trace.extraction_issues.filter(s => s.endsWith(".UNWRITTEN")).join(", "))}); <code>flex_parser.rs</code> conservatively taints all 64 final containers with <strong>HFE_POLICY_UNWRITTEN</strong>. Switch to "Through step" to inspect earlier stages' extracted lanes.</div>`
+        : "";
+      const list = trace.containers || [];
+      if (!list.length) {
+        body.innerHTML = note + `<div class="empty-note">No containers written.</div>`;
+        return;
+      }
+      const shown = hasUnwritten ? list.slice(0, 8) : list;
+      const rows = shown.map(c => `<tr>
+        <td><strong>CONT${c.container_id}</strong></td>
+        <td>${c.byte_width !== null ? `${c.byte_width} B` : "—"}</td>
+        <td>${formatContainerVal(c.value)}</td>
+      </tr>`).join("");
+      const more = hasUnwritten && list.length > shown.length
+        ? `<tr><td colspan="3" style="color:var(--muted)">… and ${list.length - shown.length} more containers (all HFE_POLICY_UNWRITTEN)</td></tr>`
+        : "";
+      body.innerHTML = note + `<table class="data-table" style="margin-top:6px">
+        <thead><tr><th>Container</th><th>Width</th><th>Final value</th></tr></thead>
+        <tbody>${rows}${more}</tbody>
+      </table>`;
+      return;
+    }
+
+    // Cumulative through current step
+    const merged = new Map(); // cid -> { stage, ex, val, tainted }
+    let unwrittenStage = null;
+    for (let i = 0; i <= parserStep && i < trace.stages.length; i++) {
+      const st = trace.stages[i];
+      if (st.hfe_policy_address !== null && !ROW_BY_ADDR.has(st.hfe_policy_address >>> 0)) {
+        unwrittenStage = `${st.stage} (${hex(st.hfe_policy_address, 8)})`;
+      }
+      for (const ex of st.extractions) {
+        const prev = merged.get(ex.dest_container);
+        if (!prev) {
+          merged.set(ex.dest_container, { stage: st.stage, ex, val: ex.value });
+        } else if (JSON.stringify(prev.val) !== JSON.stringify(ex.value) && prev.val.kind !== "undecidable") {
+          merged.set(ex.dest_container, {
+            stage: st.stage, ex,
+            val: { kind: "undecidable", reason: "HFE_CONTAINER_OVERWRITE" },
+          });
+        }
+      }
+    }
+    const entries = Array.from(merged.entries()).sort((a, b) => a[0] - b[0]);
+    const warn = unwrittenStage
+      ? `<div class="note-box">At <strong>${escHtml(unwrittenStage)}</strong>, HFE_POLICY is unwritten by CIH — subsequent final bus is tainted <strong>HFE_POLICY_UNWRITTEN</strong>. Earlier extracted lanes shown below:</div>`
+      : "";
+    if (!entries.length) {
+      body.innerHTML = warn + `<div class="empty-note">No containers extracted through P${trace.parser} step ${parserStep + 1}.</div>`;
+      return;
+    }
+    const rows = entries.map(([cid, info]) => {
+      const cite = citeAddr(info.ex.profile_address !== null ? info.ex.profile_address : info.ex.hfe_address);
+      return `<tr>
+        <td><strong>CONT${cid}</strong></td>
+        <td>${escHtml(info.stage)}</td>
+        <td>${formatContainerVal(info.val)}</td>
+        <td style="color:var(--muted)">${escHtml(cite ? cite.origin : "")}</td>
+      </tr>`;
+    }).join("");
+    const issuesHtml = (trace.extraction_issues && trace.extraction_issues.length)
+      ? `<details style="margin-top:8px;font-size:11.5px"><summary style="cursor:pointer;color:var(--muted)">Extraction issues (${trace.extraction_issues.length})</summary><ul class="cite-list">${trace.extraction_issues.map(x => `<li class="cite-item">${escHtml(x)}</li>`).join("")}</ul></details>`
+      : "";
+    body.innerHTML = warn + `<table class="data-table" style="margin-top:6px">
+      <thead><tr><th>Container</th><th>Stage</th><th>Value</th><th>Origin</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>${issuesHtml}`;
+  }
+
+  // -------------------------------------------------------------------------
+  // Wireshark protocol tree via Wiregasm (Wireshark's own dissectors compiled
+  // to WebAssembly). Files load from the CDN; the browser checks every file
+  // against the pinned SHA-384 below (wiregasm.lock.json) and refuses it on a
+  // mismatch. No dissector is implemented in this page.
+  // -------------------------------------------------------------------------
+  const WIREGASM_BASE = "https://cdn.jsdelivr.net/npm/@goodtools/wiregasm@2.1.0/dist/";
+  const WIREGASM_SRI = {
+    "wiregasm.js": "sha384-rxF7yiHiQz6wTWtxWz0MhlLclm4qkpjB7w27XLSEvSNrmA69fXMtbGSH1bBn6v2l",
+    "wiregasm.wasm.gz": "sha384-ZScyd8AbfO/wV6Mq0vPvmhvbrWunLjdls7qLzcmBPETrrCC5Q11Pl+YfrTcp/Baq",
+    "wiregasm.data.gz": "sha384-ig9jC45rRwli3m2G390Cxd6PQ4PEeebXzpr+IcpVoroNd1Ivz/6iP+vD/ofmjZUn",
+  };
+  const wg = { lib: null, ready: null, dissected: null, seq: 0 };
+
+  function setDissectStatus(msg, isErr) {
+    const el = document.getElementById("dissect-status");
+    el.textContent = msg;
+    el.className = isErr ? "err" : "";
+  }
+
+  function loadWiregasm() {
+    if (wg.ready) return wg.ready;
+    const fetchGz = async (name) => {
+      const r = await fetch(WIREGASM_BASE + name, { integrity: WIREGASM_SRI[name], mode: "cors" });
+      if (!r.ok) throw new Error(`${name}: HTTP ${r.status}`);
+      return new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+    };
+    wg.ready = (async () => {
+      await new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.src = WIREGASM_BASE + "wiregasm.js";
+        s.integrity = WIREGASM_SRI["wiregasm.js"];
+        s.crossOrigin = "anonymous";
+        s.onload = resolve;
+        s.onerror = () => reject(new Error("wiregasm.js failed to load or failed its integrity check"));
+        document.head.appendChild(s);
+      });
+      const [wasmBinary, data] = await Promise.all([fetchGz("wiregasm.wasm.gz"), fetchGz("wiregasm.data.gz")]);
+      const lib = await window.loadWiregasm({
+        wasmBinary,
+        getPreloadedPackage: () => data,
+        locateFile: (p) => WIREGASM_BASE + p,
+        print: () => {}, printErr: () => {}, handleStatus: () => {},
+      });
+      lib.init();
+      try { lib.FS.mkdir("/uploads"); } catch (e) { /* exists */ }
+      wg.lib = lib;
+      return lib;
+    })();
+    return wg.ready;
+  }
+
+  // One-frame classic pcap (Ethernet link type) around the traced bytes.
+  function pcapOfFrame(bytes) {
+    const out = new Uint8Array(40 + bytes.length);
+    const dv = new DataView(out.buffer);
+    dv.setUint32(0, 0xa1b2c3d4, true); dv.setUint16(4, 2, true); dv.setUint16(6, 4, true);
+    dv.setUint32(16, 262144, true); dv.setUint32(20, 1, true);
+    dv.setUint32(32, bytes.length, true); dv.setUint32(36, bytes.length, true);
+    out.set(bytes, 40);
+    return out;
+  }
+
+  // Copy an embind tree into plain objects and free the wasm-side vectors.
+  function plainTree(vec) {
+    const out = [];
+    for (let i = 0; i < vec.size(); i++) {
+      const n = vec.get(i);
+      out.push({ label: n.label, start: n.start, length: n.length, ds: n.data_source_idx,
+                 proto: n.type === "proto", kids: plainTree(n.tree) });
+    }
+    vec.delete();
+    return out;
+  }
+
+  function renderDissectTree(nodes) {
+    const node = (n) => {
+      const bytes = n.ds === 0 && n.length > 0;
+      const attrs = `class="dn${bytes ? " has-bytes" : ""}${n.proto ? " proto" : ""}"` +
+        (bytes ? ` data-start="${n.start}" data-len="${n.length}" title="bytes ${n.start}–${n.start + n.length - 1}"` : "");
+      if (!n.kids.length) return `<div class="dleaf"><span ${attrs}>${escHtml(n.label)}</span></div>`;
+      return `<details><summary><span ${attrs}>${escHtml(n.label)}</span></summary>` +
+        `<div class="dkids">${n.kids.map(node).join("")}</div></details>`;
+    };
+    document.getElementById("dissect-tree").innerHTML = nodes.map(node).join("");
+  }
+
+  async function dissectCurrent() {
+    const bytes = app.packetBytes;
+    wg.dissected = bytes;
+    const seq = ++wg.seq;
+    if (!bytes || !bytes.length) { renderDissectTree([]); return; }
+    let lib;
+    try {
+      lib = await loadWiregasm();
+    } catch (e) {
+      setDissectStatus("Wireshark dissector unavailable: " + e.message +
+        ". It loads from cdn.jsdelivr.net and needs network access; the parser trace does not depend on it.", true);
+      return;
+    }
+    if (seq !== wg.seq) return; // a newer packet arrived while loading
+    const path = `/uploads/frame-${seq}.pcap`;
+    lib.FS.writeFile(path, pcapOfFrame(bytes));
+    const sess = new lib.DissectSession(path);
+    try {
+      const res = sess.load();
+      if (res.code !== 0) throw new Error(`load code ${res.code}`);
+      const frame = sess.getFrame(1);
+      const tree = plainTree(frame.tree);
+      renderDissectTree(tree);
+      setDissectStatus(`${bytes.length} bytes · hover a field to highlight its bytes`, false);
+    } catch (e) {
+      setDissectStatus("Wireshark dissection failed: " + e.message, true);
+    } finally {
+      sess.delete();
+      try { lib.FS.unlink(path); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function setupDissectTreeHover() {
+    const el = document.getElementById("dissect-tree");
+    el.addEventListener("mouseover", e => {
+      const n = e.target.closest(".dn.has-bytes");
+      if (!n) return;
+      const start = parseInt(n.dataset.start, 10), len = parseInt(n.dataset.len, 10);
+      app.hoverRange = { start, end: start + len };
+      renderPacketHex();
+    });
+    el.addEventListener("mouseleave", () => { app.hoverRange = null; renderPacketHex(); });
+
+    // Hex -> tree: hovering a byte selects the most specific field that
+    // covers it (as in Wireshark), opens its parents, and highlights both.
+    const table = document.getElementById("hex-table");
+    let lastEl = null;
+    const clearTreeHl = () => { if (lastEl) lastEl.classList.remove("hex-hl"); lastEl = null; };
+    table.addEventListener("mouseover", e => {
+      const b = e.target.closest(".hb[data-idx]");
+      if (!b) return;
+      const idx = parseInt(b.dataset.idx, 10);
+      let best = null, bestLen = Infinity;
+      for (const n of el.querySelectorAll(".dn.has-bytes")) {
+        const start = parseInt(n.dataset.start, 10), len = parseInt(n.dataset.len, 10);
+        if (idx >= start && idx < start + len && len <= bestLen) { best = n; bestLen = len; }
+      }
+      if (best === lastEl) return;
+      clearTreeHl();
+      if (!best) { if (app.hoverRange) { app.hoverRange = null; renderPacketHex(); } return; }
+      for (let d = best.parentElement.closest("details"); d; d = d.parentElement.closest("details")) d.open = true;
+      best.classList.add("hex-hl");
+      best.scrollIntoView({ block: "nearest" });
+      lastEl = best;
+      const start = parseInt(best.dataset.start, 10);
+      app.hoverRange = { start, end: start + bestLen };
+      renderPacketHex();
+    });
+    table.addEventListener("mouseleave", () => { clearTreeHl(); app.hoverRange = null; renderPacketHex(); });
+  }
+
+  function setStep(idx) {
+    const stages = app.trace ? app.trace.stages : [];
+    app.step = Math.max(0, Math.min(Math.max(0, stages.length - 1), idx));
+    app.hoverRange = null;
+    renderAll(false);
+  }
+
+  function renderAll(fitGraph) {
+    if (app.packetBytes !== wg.dissected) dissectCurrent();
+    renderStepper();
+    renderGraph(fitGraph);
+    renderPacketHex();
+    renderRightPane();
+  }
+
+  function stopPlay() {
+    if (app.playTimer) {
+      clearInterval(app.playTimer);
+      app.playTimer = null;
+      document.getElementById("btn-play").textContent = "Play";
+    }
+  }
+
+  function togglePlay() {
+    if (app.playTimer) { stopPlay(); return; }
+    const stages = app.trace ? app.trace.stages : [];
+    if (stages.length <= 1) return;
+    if (app.step >= stages.length - 1) setStep(0);
+    document.getElementById("btn-play").textContent = "Pause";
+    app.playTimer = setInterval(() => {
+      if (app.step >= stages.length - 1) { stopPlay(); return; }
+      setStep(app.step + 1);
+    }, 900);
+  }
+
+  // -------------------------------------------------------------------------
+  // 7. Wire DOM events & boot
+  // -------------------------------------------------------------------------
+  function setupUI() {
+    // Update --bar-h dynamically if topbar wraps
+    function syncBarH() {
+      const h = document.getElementById("topbar").getBoundingClientRect().height;
+      document.documentElement.style.setProperty("--bar-h", `${Math.ceil(h)}px`);
+    }
+    syncBarH();
+    window.addEventListener("resize", () => { syncBarH(); fitGraphView(); });
+
+    // Preset buttons
+    const pbar = document.getElementById("preset-bar");
+    for (const p of PRESETS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "preset-btn";
+      btn.dataset.preset = p.id;
+      btn.textContent = p.label;
+      btn.title = p.desc;
+      btn.addEventListener("click", () => selectPreset(p.id));
+      pbar.appendChild(btn);
+    }
+    syncBarH();
+
+    // CTRL_ID & custom entry controls
+    document.getElementById("ctrl-mode").addEventListener("change", e => {
+      document.getElementById("ctrl-custom").style.display = e.target.value === "custom" ? "inline-block" : "none";
+      runTraceAndRender(true);
+    });
+    document.getElementById("ctrl-custom").addEventListener("change", () => runTraceAndRender(true));
+    document.getElementById("btn-custom-entry").addEventListener("click", () => {
+      app.customEntryOpen = !app.customEntryOpen;
+      document.getElementById("custom-entry-box").classList.toggle("open", app.customEntryOpen);
+      setHexOpen(true);
+      runTraceAndRender(true);
+    });
+    for (const id of ["entry-ctrl", "entry-ctx", "entry-ht", "entry-off"]) {
+      document.getElementById(id).addEventListener("change", () => runTraceAndRender(true));
+    }
+
+    // Hex paste trace
+    function traceFromHexInput() {
+      const parsed = parseHexInput(document.getElementById("hex-input").value);
+      if (parsed.error) { setHexStatus(parsed.error, true); return; }
+      app.presetId = null;
+      app.packetBytes = parsed.bytes;
+      app.packetSource = `Custom hex (${parsed.bytes.length} B)`;
+      for (const b of document.querySelectorAll(".preset-btn")) b.classList.remove("active");
+      setHexStatus(`Custom hex · ${parsed.bytes.length} bytes`, false);
+      runTraceAndRender(true);
+    }
+    document.getElementById("btn-trace-hex").addEventListener("click", traceFromHexInput);
+    const ab = document.getElementById("package-ab");
+    const samples = document.getElementById("package-ab-sample");
+    const abReset = document.getElementById("package-ab-reset");
+    ab.addEventListener("toggle", () => { if (ab.open) runTraceAndRender(false); });
+    for (const {name} of SHIM_PACKAGE.samples) samples.add(new Option(name.replaceAll("_", " "), name));
+    document.getElementById("package-ab-use-sample").addEventListener("click", () => {
+      packageB = SHIM_PACKAGE;
+      abReset.disabled = true;
+      document.getElementById("hex-input").value = SHIM_PACKAGE.samples.find(sample => sample.name === samples.value).frame_hex;
+      traceFromHexInput();
+    });
+    document.getElementById("package-ab-file").addEventListener("change", async event => {
+      const file = event.target.files[0];
+      if (!file) return;
+      try {
+        packageB = {label: file.name, state: JSON.parse(await file.text())};
+        abReset.disabled = false;
+        runTraceAndRender(false);
+      } catch (error) {
+        document.getElementById("package-ab-status").textContent = error.message;
+      } finally {
+        event.target.value = "";
+      }
+    });
+    abReset.addEventListener("click", () => {
+      packageB = SHIM_PACKAGE;
+      abReset.disabled = true;
+      runTraceAndRender(false);
+    });
+    document.getElementById("hex-input").addEventListener("keydown", e => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); traceFromHexInput(); }
+    });
+
+    // .pcap file picker + drag-and-drop
+    function loadPcapFile(file) {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = parseFirstPcapFrame(reader.result);
+        if (res.error) { setHexStatus(res.error, true); return; }
+        app.presetId = null;
+        app.packetBytes = res.bytes;
+        app.packetSource = `${file.name} frame #1 (${res.format})`;
+        document.getElementById("hex-input").value = bytesToHex(res.bytes, true);
+        for (const b of document.querySelectorAll(".preset-btn")) b.classList.remove("active");
+        setHexStatus(`${file.name} · first frame · ${res.bytes.length} bytes (${res.format})`, false);
+        runTraceAndRender(true);
+      };
+      reader.readAsArrayBuffer(file);
+    }
+    const hexBtn = document.getElementById("btn-hex"), hexPop = document.getElementById("hex-popover");
+    const setHexOpen = (open) => { hexPop.classList.toggle("open", open); hexBtn.classList.toggle("active", open); hexBtn.setAttribute("aria-expanded", String(open)); if (open) document.getElementById("hex-input").focus(); };
+    hexBtn.addEventListener("click", () => setHexOpen(!hexPop.classList.contains("open")));
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && hexPop.classList.contains("open")) setHexOpen(false); });
+    document.addEventListener("mousedown", e => { if (hexPop.classList.contains("open") && !hexPop.contains(e.target) && e.target !== hexBtn) setHexOpen(false); });
+    const pcapInput = document.getElementById("pcap-file");
+    document.getElementById("btn-pcap").addEventListener("click", () => pcapInput.click());
+    pcapInput.addEventListener("change", () => { if (pcapInput.files[0]) loadPcapFile(pcapInput.files[0]); pcapInput.value = ""; });
+    const dropWrap = document.getElementById("packet-pane");
+    dropWrap.addEventListener("dragover", e => { e.preventDefault(); dropWrap.classList.add("drop-over"); });
+    dropWrap.addEventListener("dragleave", () => dropWrap.classList.remove("drop-over"));
+    dropWrap.addEventListener("drop", e => {
+      e.preventDefault();
+      dropWrap.classList.remove("drop-over");
+      if (e.dataTransfer.files && e.dataTransfer.files[0]) loadPcapFile(e.dataTransfer.files[0]);
+    });
+
+    // Stepper & keyboard shortcuts
+    document.getElementById("step-slider").addEventListener("input", e => { stopPlay(); app.selectedStaticRule = null; setStep(parseInt(e.target.value, 10)); });
+    document.getElementById("btn-prev").addEventListener("click", () => { stopPlay(); app.selectedStaticRule = null; setStep(app.step - 1); });
+    document.getElementById("btn-next").addEventListener("click", () => { stopPlay(); app.selectedStaticRule = null; setStep(app.step + 1); });
+    document.getElementById("btn-reset").addEventListener("click", () => { stopPlay(); app.selectedStaticRule = null; setStep(0); });
+    document.getElementById("btn-play").addEventListener("click", togglePlay);
+    document.addEventListener("keydown", e => {
+      if (e.target && (e.target.tagName === "TEXTAREA" || e.target.tagName === "INPUT" || e.target.tagName === "SELECT")) return;
+      if (e.key === "ArrowLeft") { stopPlay(); app.selectedStaticRule = null; setStep(app.step - 1); }
+      else if (e.key === "ArrowRight") { stopPlay(); app.selectedStaticRule = null; setStep(app.step + 1); }
+    });
+
+    // Graph mode, wildcards, pan & zoom
+    document.getElementById("graph-mode-switch").addEventListener("click", e => {
+      const btn = e.target.closest("button[data-mode]");
+      if (!btn) return;
+      app.graphMode = btn.dataset.mode;
+      for (const b of document.querySelectorAll("#graph-mode-switch button")) b.classList.toggle("active", b === btn);
+      renderGraph(true);
+    });
+    document.getElementById("chk-wildcards").addEventListener("change", e => {
+      app.showWildcards = e.target.checked;
+      renderGraph(true);
+    });
+    document.getElementById("btn-zoom-in").addEventListener("click", () => zoomGraph(0.8));
+    document.getElementById("btn-zoom-out").addEventListener("click", () => zoomGraph(1.25));
+    document.getElementById("btn-zoom-fit").addEventListener("click", fitGraphView);
+
+    const svg = document.getElementById("graph-svg");
+    let drag = null;
+    svg.addEventListener("mousedown", e => {
+      if (e.target.closest(".g-node")) return;
+      drag = { x: e.clientX, y: e.clientY, vx: app.viewBox.x, vy: app.viewBox.y };
+      svg.classList.add("dragging");
+    });
+    window.addEventListener("mousemove", e => {
+      if (!drag) return;
+      const rect = svg.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const dx = (e.clientX - drag.x) * (app.viewBox.w / rect.width);
+      const dy = (e.clientY - drag.y) * (app.viewBox.h / rect.height);
+      app.viewBox.x = drag.vx - dx;
+      app.viewBox.y = drag.vy - dy;
+      applyViewBox();
+    });
+    window.addEventListener("mouseup", () => { drag = null; svg.classList.remove("dragging"); });
+    svg.addEventListener("wheel", e => {
+      e.preventDefault();
+      const rect = svg.getBoundingClientRect();
+      const fx = (e.clientX - rect.left) / Math.max(1, rect.width);
+      const fy = (e.clientY - rect.top) / Math.max(1, rect.height);
+      zoomGraph(e.deltaY > 0 ? 1.15 : 0.87, fx, fy);
+    }, { passive: false });
+
+    // Container view toggle
+    document.getElementById("cont-mode-switch").addEventListener("click", e => {
+      const btn = e.target.closest("button[data-cmode]");
+      if (!btn) return;
+      app.contMode = btn.dataset.cmode;
+      for (const b of document.querySelectorAll("#cont-mode-switch button")) b.classList.toggle("active", b === btn);
+      renderContainersCard();
+    });
+  }
+
+  // Expose minimal hook for automated headless browser verification
+  window.__td3Viz = {
+    selectPreset,
+    setStep,
+    getState: () => ({
+      loadedRowCount,
+      presetId: app.presetId,
+      step: app.step,
+      trace: app.trace,
+    }),
+    traceHex: (h) => {
+      document.getElementById("hex-input").value = h;
+      document.getElementById("btn-trace-hex").click();
+      return app.trace;
+    },
+    loadPcapBuffer: (buf) => parseFirstPcapFrame(buf),
+  };
+
+  setupUI();
+  setupDissectTreeHover();
+  loadWiregasm().catch(() => {});
+  initWasm().then(ok => {
+    if (ok) selectPreset("dot1q");
+  });
+})();
+</script>
+</body>
+</html>
